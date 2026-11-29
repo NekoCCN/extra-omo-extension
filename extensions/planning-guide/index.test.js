@@ -5,6 +5,8 @@ function promptResult({ trigger = "prompt", spawnedBy, sessionKind = "interactiv
   let result;
   planningGuide({
     sessionKind,
+    registerCommand() {},
+    registerTool() {},
     on(name, handler) {
       if (name === "before_agent_start") {
         result = handler(
