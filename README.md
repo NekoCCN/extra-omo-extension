@@ -1,5 +1,7 @@
 # Extra OmO Extension
 
+English | [简体中文](README.zh-CN.md)
+
 A community collection of extensions and opt-in tooling for [OmO Native](https://omo.dev/). This is not an official OmO distribution. The repository does not bundle personal agent configurations, per-machine profiles, providers, API credentials, vendor CLIs, or third-party plugins.
 
 It contains two separate tracks with different install paths and compatibility pins:
@@ -39,7 +41,7 @@ To select only certain extensions, use an OmO package entry with an `extensions`
 }
 ```
 
-> `omo install` and `/reload` load **only** the six plugins exported in `package.json` (`pi.extensions`) below. They do **not** install, stage, or activate the external-subagent bridge or `/acp-health`.
+> From this repository, `omo install` and `/reload` load the package extensions below. They do not activate the external-subagent bridge or `/acp-health`.
 
 ### Included Default Plugins
 
@@ -58,13 +60,14 @@ The TUI adapters are local extensions, not modifications to the OmO installer or
 
 `extensions/external-subagents/` ships a portable bridge and reusable [Agent Client Protocol](https://agentclientprotocol.com/) wrapper (`defineAcpAdapter`) for running caller-supplied local adapter modules (`adapterVersion` 1 one-shot or 2 resident) or external ACP servers as explicitly configured `external-*` roles through OmO Native's task and DAG manager.
 
-### Safety and Stock OmO Web Compatibility
+### How the Bridge Fits OmO Native
 
-- **Structured task transcript in stock OmO Web:** After the ACP session opens, the staged bridge can write a display-only Native child journal, which stock OmO Web **0.1.23** can read while the task is running. No Web patch is required. If the journal is unavailable, the task can still run and use the existing Task output.
-  - **ACP wire v1:** Shows caller and follow-up prompts, bounded public assistant text, and tool cards with **real observed tool outcomes** (correlated success/failure and safe content-type counts only when observed; unfinished calls show no result).
-  - **ACP wire v2:** Contributes **attributable text only** (no tool cards).
-  - Excludes generated instructions/category suffixes, thoughts, remote IDs, tool arguments, and raw outputs; redacts recognizable credentials and paths in visible text. The journal is display-only (it cannot be attached, resumed, or replayed as a Native child) and leaves `task_output` unchanged.
+- **Native Task and DAG behavior:** The bridge routes external subagents through the existing task manager. It preserves task ownership and reports outcomes through Native. It does not make an external task durably resumable or replay a dispatched turn after a failure.
+- **Native child-session records:** The bridge records caller and follow-up prompts, bounded public assistant text, and tool calls it can attribute to the task. With **ACP wire v1**, it records a tool success or failure only when ACP reports it, adding a content-type count when available. An unfinished call has no result. **ACP wire v2** currently contributes attributable text, not tool records.
+- **Read-only records and default output:** The record omits generated instructions, private thoughts, remote IDs, tool arguments, and raw output. Recognizable credentials and paths are redacted from visible text. If the child-session record is unavailable, the existing `task_output` remains available.
 - **Default-deny permissions and zero bundled credentials/profiles:** `defineAcpAdapter` defaults to `backend: "generic"` and `permissionPolicy: "deny"`, denying `session/request_permission` unless a trusted wrapper explicitly opts in (`"auto-approve"` or `"always-approve"`, restricted to active ACP v1 prompts). No API keys, vendor binaries, or per-machine profiles are included. `stdio.js` inherits only a minimal allowlist of OS/locale variables (never home or credential variables unless explicitly passed by the caller), and native `tools`/`disallowed_tools` or `permission` blocks are refused at planning time because the bridge cannot enforce them.
+
+As an end-to-end check, unmodified OmO Web **0.1.23** displayed the dialogue and tool outcomes from those same Native records, with no Web-specific integration.
 
 ### Separate Staging & Launch Path
 
@@ -87,7 +90,7 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 ### Local Guides
 
 - [External subagent bridge guide](extensions/external-subagents/README.md) — `external-*` role and manifest setup, v1/v2 adapter contracts, boundaries, staging, and verified limits.
-- [ACP wrapper guide](extensions/external-subagents/ACP-README.md) — `defineAcpAdapter` API, copyable backend examples, wire v1 vs v2 behavior, stock Web transcript rules, `/acp-health`, and error codes.
+- [ACP wrapper guide](extensions/external-subagents/ACP-README.md) — `defineAcpAdapter` API, backend examples, wire v1 vs v2 behavior, Native task records, `/acp-health`, and error codes.
 - [ACP compatibility matrix](extensions/external-subagents/ACP-CAPABILITIES.md) — evidence-backed capability matrix across probed ACP backends.
 - [Native 5.1.84 contract](extensions/external-subagents/NATIVE-CONTRACT.md) — pinned OmO Native 5.1.84 runner interface notes.
 
@@ -101,10 +104,3 @@ bun test ./extensions
 The default test suite runs against deterministic local fixtures and requires no vendor binaries, credentials, or live model requests.
 
 To also exercise the Native 5.1.84 staging and RPC integration tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path to the pinned `omo-ai` package before running the suite.
-
-## 中文速览
-
-- **两套独立路径**：`omo install git:github.com/NekoCCN/extra-omo-extension`（随后重启或 `/reload`）**只会加载** `package.json` 中的 6 个默认 TUI 扩展，**不会**自动启用外部子代理 / ACP 桥接或 `/acp-health`。
-- **兼容版本区分**：6 个默认扩展文档与测试基线为 **OmO Native 5.1.81 / Senpi 2026.11.19-5**；可选的 `extensions/external-subagents/` 桥接严格锁定 **OmO Native 5.1.84**（`stage.js` 校验版本与任务插件 SHA-256），需单独构建 overlay 目录并从 overlay 启动，切回原版 `omo` 即可回滚。
-- **安全边界与原生 Web 转录**：不捆绑任何凭据、供应商 CLI 或本机配置；`defineAcpAdapter` 默认 `generic` 且默认拒绝权限请求（`permissionPolicy: "deny"`）。启用桥接后，原生 OmO Web 可显示安全的只读结构化任务记录（ACP v1 仅显示真实观测到的工具结果，ACP v2 仅显示可归属文本）。
-- **详细文档**：参阅 [桥接指南](extensions/external-subagents/README.md) 与 [ACP 封装指南](extensions/external-subagents/ACP-README.md)。
