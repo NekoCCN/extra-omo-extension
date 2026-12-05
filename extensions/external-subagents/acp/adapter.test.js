@@ -1,5 +1,6 @@
 // allow: SIZE_OK — wire scenarios share one process harness and lifecycle contract.
 import { expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { defineAcpAdapter } from "./adapter.js";
@@ -209,7 +210,7 @@ test("factory rejects unsupported protocols and unsafe version negotiation", asy
   expect(() => defineAcpAdapter({ command: "x", protocolVersion: 3 })).toThrow();
   const code = server + `function handle(m) { send({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}}); }`;
   const factory = defineAcpAdapter({ command: process.execPath, args: ["-e", code], protocolVersion: 2, shutdownTimeoutMs: 100 });
-  await expect(factory.open({ cwd: process.cwd(), signal: new AbortController().signal })).rejects.toThrow(/version/i);
+  await rejects(factory.open({ cwd: process.cwd(), signal: new AbortController().signal }), /version/i);
 });
 
 test("opt-in steering delivers once into a live vendor turn without starting an idle turn", async () => {
@@ -236,7 +237,7 @@ function handle(m) {
   await progress;
   await instance.send({ message: "change", clientMessageId: "one" });
   expect(await outcome).toBe("ready");
-  await expect(instance.send({ message: "later", clientMessageId: "two" })).rejects.toThrow(/active/i);
+  await rejects(instance.send({ message: "later", clientMessageId: "two" }), /active/i);
   await instance.dispose();
 });
 
@@ -284,7 +285,10 @@ function handle(m) {
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],protocolVersion:2,turnTimeoutMs:500,shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
     expect(await instance.run({prompt:"first"})).toBe("first");
-    await expect(instance.followUp({prompt:"second"})).rejects.toThrow();
+    // Bun's pending-promise matchers can stall these Windows stdio fixtures.
+    await rejects(instance.followUp({prompt:"second"}), {
+      code: "ACP_ATTRIBUTION_UNSUPPORTED",
+    });
   } finally {
     await instance.dispose();
   }
@@ -307,7 +311,9 @@ function handle(m) {
 }`;
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],protocolVersion:2,turnTimeoutMs:500,shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
-    await expect(instance.run({prompt:"hi"})).rejects.toThrow();
+    await rejects(instance.run({prompt:"hi"}), {
+      code: "ACP_ATTRIBUTION_UNSUPPORTED",
+    });
   } finally {
     await instance.dispose();
   }
@@ -346,7 +352,7 @@ function handle(m) {
   try {
     const error = await instance.run({prompt:"hi"}).then(() => null, error => error);
     expect(error?.code).toBe("ACP_TURN_TIMEOUT");
-    await expect(instance.followUp({prompt:"again"})).rejects.toThrow();
+    await rejects(instance.followUp({prompt:"again"}), Error);
   } finally {
     await instance.dispose();
   }
@@ -361,8 +367,8 @@ function handle(m) {
 }`;
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
-    await expect(instance.run({prompt:"hi"})).rejects.toThrow();
-    await expect(instance.followUp({prompt:"again"})).rejects.toThrow(/closed/i);
+    await rejects(instance.run({prompt:"hi"}), Error);
+    await rejects(instance.followUp({prompt:"again"}), /closed/i);
   } finally {
     await instance.dispose();
   }
@@ -431,7 +437,7 @@ function handle(m) {
 }`;
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],protocolVersion:2,shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
-    await expect(instance.run({prompt:"hi"})).rejects.toMatchObject({code:"ACP_ATTRIBUTION_UNSUPPORTED"});
+    await rejects(instance.run({prompt:"hi"}), {code:"ACP_ATTRIBUTION_UNSUPPORTED"});
   } finally {
     await instance.dispose();
   }
@@ -501,8 +507,8 @@ function handle(m) {
   else process.exit(8);
 }`;
   const base = {command:process.execPath,args:["-e",code],shutdownTimeoutMs:50};
-  await expect(defineAcpAdapter(base).open({cwd:process.cwd(),instructions:"required"})).rejects.toThrow(/instructions/i);
-  await expect(defineAcpAdapter({...base,options:{model:"unknown"}}).open({cwd:process.cwd()})).rejects.toThrow(/option/i);
+  await rejects(defineAcpAdapter(base).open({cwd:process.cwd(),instructions:"required"}), /instructions/i);
+  await rejects(defineAcpAdapter({...base,options:{model:"unknown"}}).open({cwd:process.cwd()}), /option/i);
 });
 
 test("agy instructions use the explicitly advertised vendor append capability", async () => {
@@ -535,7 +541,9 @@ function handle(m) {
 }`;
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],protocolVersion:2,turnTimeoutMs:500,shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
-    await expect(instance.run({prompt:"hi"})).rejects.toThrow();
+    await rejects(instance.run({prompt:"hi"}), {
+      code: "ACP_ATTRIBUTION_UNSUPPORTED",
+    });
   } finally {
     await instance.dispose();
   }
@@ -585,7 +593,7 @@ function handle(m) {
 }`;
   const instance = await defineAcpAdapter({command:process.execPath,args:["-e",code],protocolVersion:2,turnTimeoutMs:500,shutdownTimeoutMs:50}).open({cwd:process.cwd()});
   try {
-    await expect(instance.run({prompt:"hi"})).rejects.toThrow();
+    await rejects(instance.run({prompt:"hi"}), {code:"ACP_ATTRIBUTION_UNSUPPORTED"});
   } finally {
     await instance.dispose();
   }
@@ -602,7 +610,7 @@ function handle(m) {
   else if (m.method === "session/set_config_option") send({jsonrpc:"2.0",id:m.id,result:{}});
 }`;
   const adapter = defineAcpAdapter({command:process.execPath,args:["-e",code],options:{model:"new",effort:"old"},shutdownTimeoutMs:50});
-  await expect(adapter.open({cwd:process.cwd()})).rejects.toThrow(/option/i);
+  await rejects(adapter.open({cwd:process.cwd()}), /option/i);
 });
 
 test("steering receipts cannot be reused in a later turn", async () => {
@@ -630,7 +638,7 @@ function handle(m) {
     ready = new Promise(resolve => { receive = resolve; });
     const second = instance.followUp({prompt:"second",emit:receive});
     await ready;
-    await expect(instance.send({message:"change",clientMessageId:"same"})).rejects.toThrow();
+    await rejects(instance.send({message:"change",clientMessageId:"same"}), Error);
     await instance.send({message:"change",clientMessageId:"new"});
     expect(await second).toBe("ready");
   } finally {
@@ -734,7 +742,7 @@ function handle(m) {
   });
   const request = { cwd: process.cwd(), modelOverride: "picked" };
   if (!confirmed) {
-    await expect(adapter.open(request)).rejects.toMatchObject({ code: "ACP_MODEL_MISMATCH" });
+    await rejects(adapter.open(request), { code: "ACP_MODEL_MISMATCH" });
     return;
   }
   const instance = await adapter.open(request);
@@ -806,7 +814,7 @@ test.each([
   ["model-reset", "depth.2", "ACP_MODEL_MISMATCH"],
 ])("ACP Thinking refuses %s before dispatch even when the requested pair is advertised", async (scenario, selected, code) => {
   const adapter = thinkingAdapter(scenario);
-  await expect(adapter.open(thinkingRequest)).rejects.toMatchObject({ code });
+  await rejects(adapter.open(thinkingRequest), { code });
   expect(await adapter.probe(thinkingRequest)).toMatchObject({
     stage: "options", status: "unavailable", verification: "not_run",
     reasoning: { configured: "depth.2", selected },
@@ -822,10 +830,10 @@ test("a model-only Thinking preview returns the candidate model's advertised def
 });
 
 test("factory refuses Thinking without strict opt-in or an explicit model", async () => {
-  await expect(thinkingAdapter("by-id", "true").open(thinkingRequest)).rejects.toMatchObject({ code: "ACP_OPTION_REJECTED" });
-  await expect(thinkingAdapter("by-id").open({
+  await rejects(thinkingAdapter("by-id", "true").open(thinkingRequest), { code: "ACP_OPTION_REJECTED" });
+  await rejects(thinkingAdapter("by-id").open({
     cwd: thinkingRequest.cwd, reasoningOverride: thinkingRequest.reasoningOverride,
-  })).rejects.toMatchObject({ code: "ACP_OPTION_REJECTED" });
+  }), { code: "ACP_OPTION_REJECTED" });
 });
 
 test("open exposes the server-selected model only when positively reported", async () => {
@@ -1175,7 +1183,7 @@ function handle(m) {
   else process.exit(9);
 }`;
   const adapter = defineAcpAdapter({ command: process.execPath, args: ["-e", code], shutdownTimeoutMs: 50 });
-  await expect(adapter.open({ cwd: process.cwd(), instructions: "role policy", allowFirstTurnInstructionPrefix: false })).rejects.toThrow(/instructions/i);
+  await rejects(adapter.open({ cwd: process.cwd(), instructions: "role policy", allowFirstTurnInstructionPrefix: false }), /instructions/i);
 });
 
 test("an advertised system channel takes precedence over the first-turn prefix", async () => {

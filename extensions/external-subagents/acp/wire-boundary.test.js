@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ function handle(m) {
     }
     // The 400ms transport budget still applies to short control RPCs/writes;
     // neither the old 300s turn timer nor its transport twin may be armed.
-    await expect(result).resolves.toBe("finished");
+    expect(await result).toBe("finished");
     expect(scheduled).toEqual(protocolVersion === 1 ? [400] : [400, 400]);
   } finally {
     await instance.dispose();
@@ -115,14 +116,14 @@ function handle(m) {
   send(text("completed after reconnect"),reply(m.id,{stopReason:"end_turn"}));
 }`, { turnTimeoutMs: undefined });
     if (scenario === "setup-still-lost") {
-      await expect(adapter.open({ cwd: dir })).rejects.toMatchObject({ code: "ACP_TRANSPORT_LOST" });
+      await rejects(adapter.open({ cwd: dir }), { code: "ACP_TRANSPORT_LOST" });
     } else {
       instance = await adapter.open({ cwd: dir });
       const turn = instance.run({ prompt: "fixture" });
       if (scenario === "prompt-lost") {
-        await expect(turn).rejects.toMatchObject({ code: "ACP_TRANSPORT_LOST", message: expect.stringContaining("may have executed tools") });
+        await rejects(turn, { code: "ACP_TRANSPORT_LOST", message: /may have executed tools/ });
       } else {
-        await expect(turn).resolves.toBe("completed after reconnect");
+        expect(await turn).toBe("completed after reconnect");
       }
     }
     expect(await readFile(tracePath, "utf8")).toBe({
@@ -147,7 +148,7 @@ function handle(m) {
     const events = [];
     const run = instance.run({ prompt: "fixture", emit: event => events.push(event) });
     if (blocked) {
-      await expect(run).rejects.toMatchObject({ code: "ACP_VERIFICATION_REQUIRED" });
+      await rejects(run, { code: "ACP_VERIFICATION_REQUIRED" });
       expect(events).toEqual([]);
     } else {
       expect(await run).toBe(chunks.join(""));
@@ -183,7 +184,7 @@ function handle(m) {
   try {
     const events = [];
     const run = instance.run({ prompt: "fixture", emit: (event) => events.push(event) });
-    if (denied) await expect(run).rejects.toMatchObject({ code: "ACP_PERMISSION_DENIED" });
+    if (denied) await rejects(run, { code: "ACP_PERMISSION_DENIED" });
     else expect(await run).toBe(`wire:${wire}`);
     expect(events).toEqual([{ type: "text", text: `wire:${wire}` }]);
   } finally {
@@ -285,12 +286,12 @@ function handle(m) {
   const controller = new AbortController();
   const events = [];
   try {
-    await expect(instance.run({
+    await rejects(instance.run({
       prompt: "fixture", signal: controller.signal, emit: (event) => {
         events.push(event);
         controller.abort();
       },
-    })).rejects.toMatchObject({ code: "ACP_CANCELLED" });
+    }), { code: "ACP_CANCELLED" });
     expect(events).toEqual([{ type: "text", text: "ready" }]);
   } finally {
     await instance.dispose();

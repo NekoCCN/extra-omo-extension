@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -12,8 +12,19 @@ const source = process.env.OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE;
 const pinned = source === undefined ? test.skip : test;
 const paragraphBatch = ["first", "second", "third"].map((name) => `${name} paragraph ${name.repeat(750)} ends.`).join("\n\n") + "\n";
 
+let overlayRoot;
+let overlay;
+beforeAll(async () => {
+  if (source === undefined) return;
+  overlayRoot = await mkdtemp(join(tmpdir(), "omo-acp-rpc-stage-"));
+  overlay = await stageOverlay(source, join(overlayRoot, "overlay"));
+}, 120_000);
+afterAll(async () => {
+  if (overlayRoot) await rm(overlayRoot, { recursive: true, force: true });
+});
+
 const peer = String.raw`
-  import { watchFile, unwatchFile } from "node:fs";
+  import { appendFileSync, watchFile, unwatchFile } from "node:fs";
   import { createInterface } from "node:readline";
   const send = row => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...row }) + "\n");
   const sessionId = "foreign-session-secret";
@@ -24,14 +35,28 @@ const peer = String.raw`
     locations: [{ path: "/private/peer-tool-path" }] });
   const end = (id, status) => update({ sessionUpdate: "tool_call_update", toolCallId: id, status,
     rawOutput: "raw-result-secret", content: status === "completed" ? [{ type: "content", content: { type: "text", text: "raw-payload-secret" } }] : [] });
+  let activePrompt;
   createInterface({ input: process.stdin }).on("line", line => {
     const msg = JSON.parse(line);
     const reply = result => send({ id: msg.id, result });
     switch (msg.method) {
       case "initialize": return reply({ protocolVersion: 1 });
       case "session/new": return reply({ sessionId });
+      case "session/cancel":
+        appendFileSync("peer-events", "cancel\n");
+        return send({ id: activePrompt, result: { stopReason: "cancelled" } });
       case "session/prompt": {
-        if (!msg.params.prompt[0].text.includes("category-append-secret")) {
+        const prompt = msg.params.prompt[0].text;
+        if (prompt.includes("hold-until-cancel")) {
+          activePrompt = msg.id;
+          appendFileSync("peer-events", "prompt\n");
+          return;
+        }
+        if (prompt.includes("fail-after-dispatch")) {
+          appendFileSync("peer-events", "prompt\n");
+          return send({ id: msg.id, error: { code: -32603, message: "Local fixture failed after dispatch" } });
+        }
+        if (!prompt.includes("category-append-secret")) {
           chunk("Follow-up response.");
           return reply({ stopReason: "end_turn" });
         }
@@ -61,14 +86,14 @@ const peer = String.raw`
   });
 `;
 
-function watchReady(directory) {
+function watchReady(directory, file = "ready") {
   const signal = AbortSignal.timeout(8_000);
   return new Promise((resolve, reject) => {
     const watcher = watch(directory, { signal }, check);
     watcher.on("error", reject);
-    signal.addEventListener("abort", () => reject(new Error("Native task did not report live progress")), { once: true });
+    signal.addEventListener("abort", () => reject(new Error(`Native fixture did not write ${file}`)), { once: true });
     function check() {
-      if (existsSync(join(directory, "ready"))) {
+      if (existsSync(join(directory, file))) {
         watcher.close();
         resolve();
       }
@@ -95,7 +120,6 @@ async function nativeTaskFixture() {
     await rm(root, { recursive: true, force: true });
   });
   await Promise.all([mkdir(agent, { recursive: true }), mkdir(cwd)]);
-  const overlay = await stageOverlay(source, join(root, "overlay"));
   const json = (path, value) => writeFile(path, JSON.stringify(value));
   await Promise.all([
     json(manifest, { version: 1, roles: { "external-acp": adapter, "external-legacy": legacy },
@@ -142,14 +166,28 @@ async function nativeTaskFixture() {
   runtime = Bun.spawn([process.execPath, join(overlay, "bin/omo.js"), "--mode", "rpc", "--no-session",
     "--no-approve", "--extension", extension], {
     cwd,
-    env: { HOME: root, PATH: process.env.PATH, TMPDIR: tmpdir(), OMO_CODING_AGENT_DIR: agent,
-      XDG_CACHE_HOME: join(root, "cache"), XDG_CONFIG_HOME: join(root, "config"),
+    env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH, TMPDIR: root, TMP: root, TEMP: root,
+      APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "local"), OMO_CODING_AGENT_DIR: agent,
+      XDG_CACHE_HOME: join(root, "cache"), XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"),
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec } : {}),
       OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest, DO_NOT_TRACK: "1" },
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   const stderr = new Response(runtime.stderr).text();
   const stream = createInterface({ input: Readable.fromWeb(runtime.stdout) });
   const lines = stream[Symbol.asyncIterator]();
+  // Keep launcher startup time outside the live-progress deadline.
+  runtime.stdin.write(`${JSON.stringify({ type: "get_state", id: "fixture-ready" })}\n`);
+  runtime.stdin.flush();
+  for (;;) {
+    const { value: line, done } = await lines.next();
+    if (done) throw new Error(`OMO RPC exited before readiness: ${await stderr}`);
+    if (!line.startsWith("{")) continue;
+    const row = JSON.parse(line);
+    if (row.type !== "response" || row.id !== "fixture-ready") continue;
+    expect(row.success).toBe(true);
+    break;
+  }
   let requestId = 0;
   async function call(name, input) {
     const id = String(++requestId);
@@ -162,7 +200,9 @@ async function nativeTaskFixture() {
       if (done) break;
       if (!line.startsWith("{")) continue;
       const row = JSON.parse(line);
-      if (row.message?.startsWith("TRANSCRIPT_TEST ")) result = JSON.parse(row.message.slice(16));
+      if (typeof row.message === "string" && row.message.startsWith("TRANSCRIPT_TEST ")) {
+        result = JSON.parse(row.message.slice(16));
+      }
       if (row.type === "response" && row.id === id) {
         expect(row.success).toBe(true);
         expect(result).toBeDefined();
@@ -241,11 +281,24 @@ pinned("a native ACP journal preserves live paragraphs and correlated safe termi
     expect(finished.raw).not.toMatch(/caller-private-value|category-append-secret|split_secret_value|peer-location|pem-body-secret|thought-secret|foreign-|raw-(?:command|result|payload)-secret|peer-tool-(?:path|title)|\/private\//u);
     const fallback = await call("task_output", { task_id: terminal.task_id, mode: "full" });
     expect(JSON.stringify(fallback)).toContain("tool[error]: write");
+    const followUp = await call("task_send", { to: terminal.task_id, message: "Second turn." });
+    expect(followUp.details).toMatchObject({ kind: "revived", task_id: terminal.task_id });
+    const deadline = Date.now() + 8_000;
+    let continued;
+    do {
+      continued = await record();
+      if (continued.status === "completed" && continued.notification.run_epoch > terminal.notification.run_epoch) break;
+      await Bun.sleep(25);
+    } while (Date.now() < deadline);
+    const next = await call("task_output", { task_id: terminal.task_id, mode: "full" });
+    expect(JSON.stringify(next)).toContain("Follow-up response.");
+    expect(continued).toMatchObject({ status: "completed", child_session_id: terminal.child_session_id,
+      notification: { run_epoch: terminal.notification.run_epoch + 1 } });
   } finally {
     await writeFile(join(cwd, "release"), "release");
     await run.catch(() => undefined);
   }
-}, 30_000);
+}, 60_000);
 
 pinned("an external adapter without an ACP wire retains the flattened native task output", async () => {
   const { call, record } = await nativeTaskFixture();
@@ -255,4 +308,38 @@ pinned("an external adapter without an ACP wire retains the flattened native tas
   expect(terminal.child_session_id).toBeUndefined();
   const fallback = await call("task_output", { task_id: terminal.task_id, mode: "full" });
   expect(JSON.stringify(fallback)).toContain("assistant: Non-ACP adapter answer.");
-}, 20_000);
+}, 45_000);
+
+for (const route of ["direct", "dag"]) pinned(`real staged ${route} cancellation reaches the ACP peer once`, async () => {
+  const { cwd, call, record } = await nativeTaskFixture();
+  const prompt = "TASK: hold-until-cancel. STOP WHEN cancelled.";
+  const node = { id: "hold", subagent_type: "external-acp", prompt };
+  const { details } = route === "dag"
+    ? await call("workflow", { action: "start", definition: { key: "cancel-probe", name: "Cancel probe", nodes: [node] } })
+    : await call("task", { subagent_type: node.subagent_type, prompt, run_in_background: true });
+  await watchReady(cwd, "peer-events");
+  const live = await record();
+  expect(live.status).toBe("running");
+  const outcome = route === "dag"
+    ? await call("workflow", { action: "cancel", run_id: details.run_id })
+    : await call("task_cancel", { task_id: live.task_id });
+  expect(outcome.details.kind).toBe("cancelled");
+  const terminal = await record();
+  expect(terminal.status).toBe("cancelled");
+  expect(terminal.error_message ?? "").not.toMatch(/unconfirmed|not confirmed/i);
+  expect(await readFile(join(cwd, "peer-events"), "utf8")).toBe("prompt\ncancel\n");
+}, 45_000);
+
+pinned("a failed staged ACP DAG turn is not replayed or turned into native fallback", async () => {
+  const { cwd, call, record } = await nativeTaskFixture();
+  const { details } = await call("workflow", { action: "start", definition: { key: "fail-probe", name: "Failure probe", nodes: [
+    { id: "fail", subagent_type: "external-acp", prompt: "TASK: fail-after-dispatch. STOP WHEN failed." },
+  ] } });
+  expect(details.kind).toBe("started");
+  const result = await call("workflow", { action: "wait", run_id: details.run_id, detach: false });
+  expect(result.details.result.snapshot.status).toBe("failed");
+  const failure = await record();
+  expect(failure).toMatchObject({ status: "error", model: "external-task/external-acp", failure_kind: "child-prompt-failed" });
+  expect(failure.error_message).toMatch(/^\[ACP_[A-Z_]+\]/);
+  expect(await readFile(join(cwd, "peer-events"), "utf8")).toBe("prompt\n");
+}, 45_000);

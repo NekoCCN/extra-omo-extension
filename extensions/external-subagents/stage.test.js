@@ -1,11 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, parse, relative, resolve, sep } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stageOverlay } from "./stage.js";
 import { createBridge } from "./runtime.js";
+import { childFor } from "./external-subagents-child.js";
 
 const source = process.env.OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE;
 const baselineTest = source === undefined ? test.skip : test;
@@ -13,6 +14,36 @@ const roots = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
+
+let probeRoot;
+let probeModule;
+afterAll(async () => {
+  if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
+});
+
+function nativeProbe() {
+  return probeModule ??= loadNativeProbe();
+}
+
+async function loadNativeProbe() {
+  const root = probeRoot = await mkdtemp(join(tmpdir(), "omo-staged-probe-"));
+  const overlay = join(root, "overlay");
+  await stageOverlay(source, overlay);
+  const dir = join(overlay, "plugin/extensions");
+  const bundle = await readFile(join(dir, "omo-task.js"), "utf8");
+  const probe = join(dir, "task-overlay-probe.js");
+  // Exercise the pinned bundle's functions, not copies of their logic.
+  await writeFile(probe, `${bundle}
+    export { D8 as directMode, Yoe as dagMode, ZQ as managedSpec, ace as taskRpc,
+      M2 as recordChildEvent, ab as taskRecord, pz as progressView, S2 as observeModel,
+      Y0 as createPool, Wte as dagRow, g2 as recoverChild, t0 as recoveryTranscript, OX as createSendEngine,
+      EX as createCancelControls, zre as stopRunChildren, j4 as teardownHandle };
+    export async function loadProgressDisplay() {
+      PF().module ??= await import("@earendil-works/pi-tui");
+    }
+  `);
+  return { bundle, ...(await import(pathToFileURL(probe).href)) };
+}
 
 baselineTest("staging copies the pinned package without modifying or hard-linking its task plugin", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-overlay-"));
@@ -24,16 +55,25 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const after = createHash("sha256").update(await readFile(upstream)).digest("hex");
   expect(after).toBe(before);
   expect((await stat(join(dest, "plugin/extensions/omo-task.js"))).ino).not.toBe((await stat(upstream)).ino);
-  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe("5.1.84");
+  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe("5.1.99");
+  const dependencies = join(await realpath(dest), "node_modules");
+  const sourceRoot = await realpath(source);
+  const hasPrivateDependencies = await lstat(join(sourceRoot, "node_modules")).then(() => true, (error) => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  });
+  if (!hasPrivateDependencies) {
+    expect((await lstat(dependencies)).isSymbolicLink()).toBe(true);
+    expect(await realpath(dependencies)).toBe(dirname(sourceRoot));
+  }
   const syntax = Bun.spawn(["node", "--check", join(dest, "plugin/extensions/omo-task.js")], { env: process.env, stdout: "pipe", stderr: "pipe" });
   expect(await syntax.exited).toBe(0);
   const isolatedEnv = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"), BUN_INSTALL: join(root, "bun") };
   const launcher = Bun.spawn([process.execPath, join(dest, "bin/omo.js"), "--version"], { env: isolatedEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const output = await new Response(launcher.stdout).text();
   const errors = await new Response(launcher.stderr).text();
-  expect(await launcher.exited).toBe(0);
-  expect(output).toMatch(/^omo 5\.1\.84\b/);
-  expect(errors).toBe("");
+  expect({ exit: await launcher.exited, errors }).toEqual({ exit: 0, errors: "" });
+  expect(output).toMatch(/^omo 5\.1\.99\b/);
   await expect(stageOverlay(source, dest)).rejects.toThrow();
 });
 
@@ -48,11 +88,7 @@ baselineTest("staged native mode selectors use the bridge snapshot only for exte
     env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest }, agents, config: () => config,
     native: {}, resolve: () => ({}), toPlan: (x) => x,
   });
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const extract = (start, end) => bundle.slice(bundle.indexOf(start), bundle.indexOf(end, bundle.indexOf(start)));
-  const selectors = new Function("ha", `${extract("function qQ(", "var LQ=")}${extract("function I5(", "function E5(")}${extract("function Sne(", "function Ine(")};return { I5, Sne };`)(new Set());
+  const { directMode, dagMode } = await nativeProbe();
   const taskDeps = { externalBridge: bridge, agents, omoConfig: config };
   const dag = { executionMode: { externalBridge: bridge, agents, config, autoMode: () => "process" } };
   await writeFile(manifest, "{ invalid");
@@ -60,35 +96,20 @@ baselineTest("staged native mode selectors use the bridge snapshot only for exte
     env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest }, agents, config: () => config,
     native: {}, resolve: () => ({}), toPlan: (x) => x,
   });
-  expect(selectors.I5({ subagentType: "external-test" }, taskDeps)).toBe("in-process");
-  expect(selectors.Sne(dag, { kind: "agent", agent: "external-test" })).toEqual({ execution_mode: "in-process" });
-  expect(selectors.Sne(dag, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
-  expect(selectors.Sne({ executionMode: { ...dag.executionMode, externalBridge: malformed } }, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
+  expect(directMode({ subagentType: "external-test" }, taskDeps)).toBe("in-process");
+  expect(dagMode(dag, { kind: "agent", agent: "external-test" })).toEqual({ execution_mode: "in-process" });
+  expect(dagMode(dag, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
+  expect(dagMode({ executionMode: { ...dag.executionMode, externalBridge: malformed } }, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
   expect(malformed.planner(() => ({ kind: "resolved", plan: {} }))({ subagent_type: "external-test" }).kind).toBe("error");
   agents["external-test"].executionMode = "process";
-  expect(selectors.Sne(dag, { kind: "agent", agent: "external-test" })).toEqual({ execution_mode: "process" });
-  expect(selectors.I5({ subagentType: "external-test" }, taskDeps)).toBe("process");
+  expect(dagMode(dag, { kind: "agent", agent: "external-test" })).toEqual({ execution_mode: "process" });
+  expect(directMode({ subagentType: "external-test" }, taskDeps)).toBe("process");
 });
 
 baselineTest("native foreground progress displays external text without completing a turn", async () => {
-  const root = await mkdtemp(join(tmpdir(), "omo-progress-"));
-  roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const extract = (start, end) => bundle.slice(bundle.indexOf(start), bundle.indexOf(end, bundle.indexOf(start)));
-  const stats = () => {
-    let turns = 0;
-    return {
-      accept: (event) => { if (event.type === "message_end") turns++; return false; },
-      snapshot: () => ({ turns, tool_calls: 0 }),
-    };
-  };
-  const create = new Function("BL", "DL", "PL", "CL", "eF", "zL", "UL",
-    `${extract("function XL(", "function eF(")}${extract("function nF(", "GE();class oF")};return XL;`)(
-    stats, () => "running", () => "", () => "", () => "running", "host_turn_resumed", "task_awaiting_input",
-  );
-  const progress = create("task-1", {}, 0, () => 1);
+  const { progressView, loadProgressDisplay } = await nativeProbe();
+  await loadProgressDisplay();
+  const progress = progressView("task-1", {}, 0, () => 1);
   expect(progress.accept({ type: "external_subagent_progress", text: "genuine progress" })).toBe(true);
   expect(progress.details()).toMatchObject({ lastAssistantLine: "genuine progress", turns: 0 });
   expect(progress.contentText()).toContain("genuine progress");
@@ -99,18 +120,7 @@ baselineTest("native foreground progress displays external text without completi
 baselineTest("pinned native progress keeps ACP names while stock task output records the event names", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-tool-output-"));
   roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const dir = join(overlay, "plugin/extensions");
-  const bundle = await readFile(join(dir, "omo-task.js"), "utf8");
-  const probe = join(dir, "task-output-probe.js");
-  await writeFile(probe, `${bundle}
-    export { eae as taskRpc, w0 as recordChildEvent, Uw as taskRecord, XL as progressView };
-    export async function loadProgressDisplay() {
-      _L().module ??= await import("@earendil-works/pi-tui");
-    }
-  `);
-  const { taskRpc, recordChildEvent, taskRecord, progressView, createTaskRecordStore, loadProgressDisplay } = await import(pathToFileURL(probe).href);
+  const { taskRpc, recordChildEvent, taskRecord, progressView, createTaskRecordStore, loadProgressDisplay } = await nativeProbe();
   await loadProgressDisplay();
   const stateDir = join(root, "task-state");
   const store = createTaskRecordStore({ task: { state_dir: stateDir } });
@@ -205,36 +215,25 @@ baselineTest("pinned native progress keeps ACP names while stock task output rec
 baselineTest("workpool refuses an external plan before creating a pool", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-workpool-"));
   roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const extract = (start, end) => bundle.slice(bundle.indexOf(start), bundle.indexOf(end, bundle.indexOf(start)));
-  class PolicyError extends Error { constructor(code, message) { super(message); this.code = code; } }
-  const create = new Function("KQ", "iR", "Us", "jQ", "qQ",
-    `${extract("function JQ(", "async function ZQ(")};return JQ;`)(
-    class {}, () => ({}), PolicyError, () => ({ allowed: true }), () => "in-process",
-  );
+  const { createPool } = await nativeProbe();
   let model = "external-task/external-test";
-  const pool = create({ options: {
-    store: { stateDir: root }, admissionBarrier: {}, config: {},
+  const pool = createPool({ options: {
+    store: { stateDir: root }, admissionBarrier: {}, config: { max_depth: 4 },
     planner: () => ({ kind: "resolved", plan: { model } }),
   }, concurrency: {} });
   const context = { sessionId: "session", rootSessionId: "session", depth: 0, cwd: root };
-  expect(() => pool.resolve(context, { subagent_type: "external-test" })).toThrow(PolicyError);
+  expect(() => pool.resolve(context, { subagent_type: "external-test" })).toThrow("External subagents do not support workpool workers");
   model = "provider/native";
   expect(pool.resolve(context, { subagent_type: "ordinary" }).plan.model).toBe("provider/native");
 });
 
 baselineTest("external adapter errors are not interpreted as provider fallback failures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "omo-failure-"));
-  roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const start = bundle.indexOf("function HV(");
-  const end = bundle.indexOf("function GV(", start);
-  const format = new Function("AV", "UV", "PV", "GV", "DV", `${bundle.slice(start, end)};return HV;`)(
-    () => undefined, () => ({ reason: "unavailable" }), () => ({ remaining: [] }),
+  const { bundle } = await nativeProbe();
+  const start = bundle.indexOf("function PQ(");
+  const end = bundle.indexOf("function RQ(", start);
+  const format = new Function("__omoExternalTask", "IZ", "TQ", "EZ", "RQ", "bQ", `${bundle.slice(start, end)};return PQ;`)(
+    (task) => task.model.startsWith("external-task/"), () => undefined,
+    () => ({ reason: "unavailable" }), () => ({ remaining: [], skipped: [] }),
     () => "model fallback exhausted", "model_chain_exhausted",
   );
   const failure = { kind: "child-prompt-failed", message: "external operation timed out" };
@@ -244,35 +243,20 @@ baselineTest("external adapter errors are not interpreted as provider fallback f
   expect(format({ model: "provider/native" }, failure, true).failure_kind).toBe("model_chain_exhausted");
 });
 
-baselineTest("the native u0 observer persists a confirmed ACP model only while active", async () => {
-  const root = await mkdtemp(join(tmpdir(), "omo-confirmed-"));
-  roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const u0Start = bundle.indexOf("function u0(");
-  const p0Start = bundle.indexOf("function p0(", u0Start);
-  const p0End = bundle.indexOf("M_(),", p0Start);
-  const gYStart = bundle.indexOf("function gY(");
-  const gYEnd = bundle.indexOf("function vY(", gYStart);
-  const oYStart = bundle.indexOf("function oY(");
-  const oYEnd = bundle.indexOf("function sY(", oYStart);
-  const create = new Function("gY", "oY", "p0",
-    `${bundle.slice(gYStart, gYEnd)};${bundle.slice(oYStart, oYEnd)};${bundle.slice(p0Start, p0End)};${bundle.slice(u0Start, p0Start)};return u0;`)(
-    undefined, undefined, undefined,
-  );
+baselineTest("the native model observer persists a confirmed ACP model only while active", async () => {
+  const { bundle, observeModel } = await nativeProbe();
   const drive = (initial, event) => {
     let record = initial;
     let replaces = 0;
     const store = { load: () => record, replace: (next) => { replaces++; record = next; } };
     const handlers = [];
     const handle = { subscribe: (fn) => { handlers.push(fn); return () => {}; }, effectiveModel: () => ({ provider: "agy", id: "fixture-model" }) };
-    const cleanup = create(handle, { store, taskId: "st_1", now: () => Date.now() });
+    const cleanup = observeModel(handle, { store, taskId: "st_1", now: () => Date.now() });
     for (const handler of [...handlers]) handler(event);
     cleanup();
     return { record, replaces };
   };
-  // The staged stage must not ship a second persistence hook for u0 events.
+  // The stager must not ship a second persistence hook for ACP model events.
   expect(bundle.includes("external_subagent_model_confirmed\"===r.type")).toBe(false);
   const confirmed = { type: "external_subagent_model_confirmed", message: { provider: "agy", model: "fixture-model" } };
   const active = drive({ task_id: "st_1", model: "external-task/external-agy", status: "running", residency_state: "resident" }, confirmed);
@@ -289,31 +273,135 @@ baselineTest("the native u0 observer persists a confirmed ACP model only while a
 });
 
 baselineTest("DAG and task-list views prefer a confirmed effective model when present", async () => {
-  const root = await mkdtemp(join(tmpdir(), "omo-carriage-"));
-  roots.push(root);
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const r7Start = bundle.indexOf("function R7(");
-  const r7End = bundle.indexOf("function M7(", r7Start);
-  const m7Start = r7End;
-  const m7End = bundle.indexOf("function C7(", m7Start);
-  const createR7 = new Function("bL", "M7", `${bundle.slice(r7Start, r7End)};${bundle.slice(m7Start, m7End)};return R7;`)(
-    (value) => (value === undefined || value === null ? "" : String(value)),
-    (route) => "agent:test",
-  );
+  const { bundle, dagRow, loadProgressDisplay } = await nativeProbe();
+  await loadProgressDisplay();
   const node = { id: "n1", state: "running", route: { kind: "agent", agent: "external-test" }, taskId: "st_1" };
   const record = { resolved_model: { display: "provider/native" }, effective_model: { display: "agy/fixture-model" }, model: "external-task/external-test" };
-  expect(createR7(node, { taskRecord: () => record }, false, [])).toContain("model:agy/fixture-model");
+  expect(dagRow(node, { taskRecord: () => record }, false, [])).toContain("model:agy/fixture-model");
   const fallback = { model: "external-task/external-test" };
-  expect(createR7(node, { taskRecord: () => fallback }, false, [])).toContain("model:external-task/external-test");
-  const l1Start = bundle.indexOf("function l1(");
-  const l1End = bundle.indexOf("function c1(", l1Start);
+  expect(dagRow(node, { taskRecord: () => fallback }, false, [])).toContain("model:external-task/external-test");
   let seen;
-  const createL1 = new Function("ML", `${bundle.slice(l1Start, l1End)};return l1;`)((input) => { seen = input; return "shown"; });
+  const start = bundle.indexOf("function _3(");
+  const end = bundle.indexOf("function y3(", start);
+  const captureTaskLabel = new Function("GF", `${bundle.slice(start, end)};return _3;`)((input) => { seen = input; return "shown"; });
   const effective = { provider: "agy", model_id: "fixture-model", display: "agy/fixture-model", source: "explicit" };
-  expect(createL1({ subagent_type: "external-test", resolved_model: undefined, effective_model: effective, model: "external-task/external-test" })).toBe("shown");
+  expect(captureTaskLabel({ subagent_type: "external-test", resolved_model: undefined, effective_model: effective,
+    model: "external-task/external-test" })).toBe("shown");
   expect(seen.effectiveModel).toEqual(effective);
+});
+
+baselineTest("display journals are not recovery input and external tasks cannot replay", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-display-only-"));
+  roots.push(root);
+  const { recoverChild, recoveryTranscript } = await nativeProbe();
+  const taskId = "st_00000001";
+  const journal = join(root, "children", taskId, "sessions", taskId, "display.jsonl");
+  await mkdir(dirname(journal), { recursive: true });
+  await writeFile(journal, '{"type":"session"}\n');
+  const record = { task_id: taskId, execution_mode: "in-process", model: "external-task/external-test" };
+  const store = { stateDir: root, load: () => record };
+  expect(recoveryTranscript({ store }, taskId)).toBeUndefined();
+  for (const sessionPath of [undefined, journal]) {
+    const outcome = await recoverChild({ record, sessionPath, beforeLaunch: () => { throw Error("replay"); } });
+    expect(outcome).toMatchObject({ ok: false, disposition: "unrecoverable", code: "respawn_failed" });
+  }
+  record.model = "provider/native";
+  expect(recoveryTranscript({ store }, taskId)).toBe(journal);
+});
+
+baselineTest("external send checks owner and epoch before refusing held or queued input", async () => {
+  const { createSendEngine } = await nativeProbe();
+  const record = {
+    task_id: "st_00000001", name: "same-name", model: "external-task/external-test",
+    parent_session_id: "owner", root_session_id: "root-owner", notification: { run_epoch: 2 },
+    status: "pending", residency_state: "resident", execution_mode: "in-process",
+  };
+  const native = { ...record, task_id: "st_00000002", parent_session_id: "other", model: "provider/native" };
+  const records = [native, record];
+  const unwanted = () => { throw Error("refused input reached queue or held admission"); };
+  const engine = createSendEngine({
+    store: { load: (id) => records.find((entry) => entry.task_id === id), list: () => ({ records }),
+      mutate: unwanted, appendEvent: unwanted },
+    liveHandle: () => undefined,
+    sendWhileRunHeld: unwanted,
+  });
+  const send = (idOrName, callerSessionId, expectedRunEpoch) =>
+    engine.sendToTask({ idOrName, callerSessionId, expectedRunEpoch, message: "do not enqueue" });
+  expect(await send(record.task_id, "other", 1)).toMatchObject({ kind: "not_found" });
+  expect(await send(record.name, "owner", 1)).toMatchObject({ kind: "stale", task_id: record.task_id, run_epoch: 2 });
+  expect(await send(record.name, "owner", 2)).toMatchObject({ kind: "not_continuable", task_id: record.task_id });
+  expect(await send(record.task_id, "root-owner", 2)).toMatchObject({ kind: "not_continuable", task_id: record.task_id });
+  expect(record.pending_steering).toBeUndefined();
+});
+
+for (const route of ["direct", "dag", "dag-timeout"]) baselineTest(`native ${route} cancel reports cleanup honestly and disposes once`, async () => {
+  const { createCancelControls, stopRunChildren, teardownHandle } = await nativeProbe();
+  const root = await mkdtemp(join(tmpdir(), "omo-cancel-"));
+  roots.push(root);
+  const adapter = join(root, "adapter.mjs");
+  await writeFile(adapter, `
+    export const adapterVersion = 2;
+    export const ready = Promise.withResolvers();
+    export const release = Promise.withResolvers();
+    export let aborted = 0, disposed = 0;
+    export const open = async () => ({
+      run({ signal }) {
+        return new Promise(resolve => {
+          signal.addEventListener("abort", () => { aborted++; resolve("stopped"); }, { once: true });
+          ready.resolve();
+        });
+      },
+      async dispose() { disposed++; ${route === "dag-timeout" ? "await release.promise;" : ""} },
+    });
+  `);
+  const peer = await import(pathToFileURL(adapter).href);
+  const taskId = "st_00000001";
+  const stage = childFor({ taskId, agentType: "external-test", prompt: "test", cwd: root }, { modulePath: adapter });
+  let record = { task_id: taskId, status: "running", residency_state: "resident", model: "external-task/external-test",
+    notification: { run_epoch: 1 }, owner: { kind: "dag", runId: "run-test" } };
+  const stopped = [];
+  let destroyCalls = 0;
+  const controls = createCancelControls({
+    now: Date.now,
+    liveHandle: () => stage.child,
+    runStatsSnapshot: () => undefined,
+    store: {
+      transition: (_id, event) => {
+        expect(event.type).toBe("cancel");
+        record = { ...record, status: "cancelled", error_message: event.error_message };
+        return { applied: true, record };
+      },
+      mutate: (_id, fn) => { record = fn(record); },
+      appendEvent: () => {},
+    },
+    destruction: {
+      async destroyResidentTask() {
+        destroyCalls++;
+        await teardownHandle({ teardownStepDeadline: () => route === "dag-timeout" ? Promise.resolve() : new Promise(() => {}) }, stage.child);
+      },
+    },
+  }, () => record, () => {});
+  stage.begin();
+  await peer.ready.promise;
+  try {
+    if (route === "direct") {
+      expect(await controls.cancelTask(taskId)).toMatchObject({ kind: "cancelled" });
+    } else {
+      expect(await stopRunChildren({
+        findOwnedTasks: () => [record],
+        cancelTask: (...args) => { stopped.push(args[2]); return controls.cancelTask(...args); },
+      }, { runId: "run-test" }, new Set([taskId]))).toBeUndefined();
+      expect(stopped).toEqual([{ abort: "skip", expectedRunEpoch: 1 }]);
+    }
+    expect(destroyCalls).toBe(1);
+    expect(peer.aborted).toBe(1);
+    if (route === "dag-timeout") expect(record.error_message).toContain("cleanup was not confirmed");
+    else expect(record.error_message).toBeUndefined();
+  } finally {
+    peer.release.resolve();
+    await stage.child.dispose();
+  }
+  expect(peer.disposed).toBe(1);
 });
 
 test("staging rejects a source with an unexpected task plugin before creating an overlay", async () => {
@@ -321,10 +409,37 @@ test("staging rejects a source with an unexpected task plugin before creating an
   roots.push(root);
   const fake = join(root, "source");
   await mkdir(join(fake, "plugin/extensions"), { recursive: true });
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.84" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.99" }));
   await writeFile(join(fake, "plugin/extensions/omo-task.js"), "unexpected");
-  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow();
-  await expect(stat(join(root, "overlay"))).rejects.toThrow();
+  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow("source version or task plugin hash does not match 5.1.99");
+  await expect(stat(join(root, "overlay"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+baselineTest("the guarded patch rejects missing and duplicate anchors", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-anchor-guard-"));
+  roots.push(root);
+  const stager = await readFile(new URL("./stage.js", import.meta.url), "utf8");
+  const probe = join(root, "patch-probe.mjs");
+  await writeFile(probe, `${stager}\nexport { patch };\n`);
+  const { patch } = await import(pathToFileURL(probe).href);
+  const bundle = await readFile(join(source, "plugin/extensions/omo-task.js"), "utf8");
+  const anchor = "E=e.runnerFactories??Cle,$=()=>s.modelRegistry()";
+  expect(patch(bundle)).toContain("__externalBridge.factories");
+  for (const invalid of [bundle.replace(anchor, ""), `${bundle}\n${anchor}`]) {
+    expect(() => patch(invalid)).toThrow(`OMO 5.1.99 staging anchor missing or ambiguous: ${anchor}`);
+  }
+});
+
+baselineTest("staging rejects a wrong package version even with the exact task bundle", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-wrong-version-"));
+  roots.push(root);
+  const fake = join(root, "source");
+  await mkdir(join(fake, "plugin/extensions"), { recursive: true });
+  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.84" }));
+  await copyFile(join(source, "plugin/extensions/omo-task.js"), join(fake, "plugin/extensions/omo-task.js"));
+  const overlay = join(root, "overlay");
+  await expect(stageOverlay(fake, overlay)).rejects.toThrow("source version or task plugin hash does not match 5.1.99");
+  await expect(stat(overlay)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 for (const linkedParent of ["plugin", "extensions"]) baselineTest(`staging rejects a symlinked ${linkedParent} parent without modifying its target`, async () => {
@@ -335,19 +450,17 @@ for (const linkedParent of ["plugin", "extensions"]) baselineTest(`staging rejec
   const pluginDir = linkedParent === "plugin" ? join(external, "extensions") : external;
   await mkdir(pluginDir, { recursive: true });
   await mkdir(fake);
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.84" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.99" }));
   await copyFile(join(source, "plugin/extensions/omo-task.js"), join(pluginDir, "omo-task.js"));
-  if (linkedParent === "plugin") {
-    await symlink(external, join(fake, "plugin"), "dir");
-  } else {
-    await mkdir(join(fake, "plugin"));
-    await symlink(external, join(fake, "plugin/extensions"), "dir");
-  }
+  if (linkedParent === "extensions") await mkdir(join(fake, "plugin"));
+  const link = join(fake, linkedParent === "plugin" ? "plugin" : "plugin/extensions");
+  await symlink(external, link, process.platform === "win32" ? "junction" : "dir");
+  expect((await lstat(link)).isSymbolicLink()).toBe(true);
+  expect(await realpath(link)).toBe(await realpath(external));
   const original = await readFile(join(pluginDir, "omo-task.js"));
   const overlay = join(root, "overlay");
-  await expect(stageOverlay(fake, overlay)).rejects.toThrow();
-  const link = join(overlay, linkedParent === "plugin" ? "plugin" : "plugin/extensions");
-  expect((await lstat(link)).isSymbolicLink()).toBe(true);
+  await expect(stageOverlay(fake, overlay)).rejects.toThrow("Source plugin parents must be real directories");
+  await expect(lstat(overlay)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(pluginDir, "omo-task.js"))).toEqual(original);
   await expect(stat(join(pluginDir, "external-subagents-runtime.js"))).rejects.toThrow();
 });
@@ -367,28 +480,21 @@ baselineTest("staged category selectors and dY carry the real category for bound
     env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest }, agents, config: () => config,
     native: {}, resolve: () => ({}), toPlan: (x) => x,
   });
-  const overlay = join(root, "overlay");
-  await stageOverlay(source, overlay);
-  const bundle = await readFile(join(overlay, "plugin/extensions/omo-task.js"), "utf8");
-  const extract = (start, end) => bundle.slice(bundle.indexOf(start), bundle.indexOf(end, bundle.indexOf(start)));
-  const selectors = new Function("ha", `${extract("function qQ(", "var LQ=")}${extract("function I5(", "function E5(")}${extract("function Sne(", "function Ine(")};return { I5, Sne };`)(new Set());
+  const { directMode, dagMode, managedSpec } = await nativeProbe();
   const taskDeps = { externalBridge: bridge, agents, omoConfig: config };
   const dag = { executionMode: { externalBridge: bridge, agents, config, autoMode: () => "process" } };
-  // Direct Task path (I5) and DAG path (Sne) force in-process only for bound routes.
-  expect(selectors.I5({ category: "deep-low" }, taskDeps)).toBe("in-process");
-  expect(selectors.I5({ category: "ordinary" }, taskDeps)).not.toBe("in-process");
-  expect(selectors.I5({ subagentType: "delivery-worker" }, taskDeps)).toBe("in-process");
-  expect(selectors.I5({ subagentType: "ordinary" }, taskDeps)).not.toBe("in-process");
-  expect(selectors.Sne(dag, { kind: "category", category: "deep-low" })).toEqual({ execution_mode: "in-process" });
-  expect(selectors.Sne(dag, { kind: "category", category: "ordinary" })).toEqual({ execution_mode: "process" });
-  expect(selectors.Sne(dag, { kind: "agent", agent: "delivery-worker" })).toEqual({ execution_mode: "in-process" });
-  expect(selectors.Sne(dag, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
-  // dY carries record.category to the runner spec and applies the stock
+  // The direct and DAG selectors force in-process only for bound routes.
+  expect(directMode({ category: "deep-low" }, taskDeps)).toBe("in-process");
+  expect(directMode({ category: "ordinary" }, taskDeps)).not.toBe("in-process");
+  expect(directMode({ subagentType: "delivery-worker" }, taskDeps)).toBe("in-process");
+  expect(directMode({ subagentType: "ordinary" }, taskDeps)).not.toBe("in-process");
+  expect(dagMode(dag, { kind: "category", category: "deep-low" })).toEqual({ execution_mode: "in-process" });
+  expect(dagMode(dag, { kind: "category", category: "ordinary" })).toEqual({ execution_mode: "process" });
+  expect(dagMode(dag, { kind: "agent", agent: "delivery-worker" })).toEqual({ execution_mode: "in-process" });
+  expect(dagMode(dag, { kind: "agent", agent: "ordinary" })).toEqual({ execution_mode: "process" });
+  // The managed spec carries record.category and applies the stock
   // promptAppend rule, without inventing an agentType.
-  const dyStart = bundle.indexOf("function dY(e){");
-  const dyEnd = bundle.indexOf("function lY(e){", dyStart);
-  const dY = new Function("nY", `${bundle.slice(dyStart, dyEnd)};return dY;`)((o, a, b) => `/state/${b}`);
-  const carried = dY({
+  const carried = managedSpec({
     record: { task_id: "t1", category: "deep-low", owner: { kind: "task" } },
     spec: { prompt: "hi", depth: 0, parent_session_id: "s", root_session_id: "s" },
     plan: { model: "external-task/external-test", category: "deep-low", promptAppend: "append-text" },
@@ -397,8 +503,9 @@ baselineTest("staged category selectors and dY carry the real category for bound
   expect(carried.category).toBe("deep-low");
   expect(carried.agentType).toBeUndefined();
   expect(carried.prompt).toBe("hi\n\nappend-text");
+  expect(carried.externalTaskPrompt).toBe("hi");
   expect(carried.model).toBe("external-task/external-test");
-  const fromRecord = dY({
+  const fromRecord = managedSpec({
     record: { task_id: "t2", category: "deep-low", owner: { kind: "dag", runId: "r", nodeId: "n" } },
     spec: { prompt: "hi", depth: 0, parent_session_id: "s", root_session_id: "s" },
     plan: { model: "external-task/external-test" },

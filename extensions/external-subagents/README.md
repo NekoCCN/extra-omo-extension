@@ -2,14 +2,13 @@
 
 Run an explicitly configured `external-*` role through the existing native task
 manager using a local adapter module. This is not an official OmO distribution
-and targets OmO Native **5.1.84** only (see section 5).
+and targets the **5.1.99** `omo-ai` npm package only (see section 5).
 
 An adapter is **not** a model, shell command, new model-visible tool, or
 replacement for an existing role.
 
 Two adapter contracts exist. **v1** is the original one-shot `run(input)`
-shape. **v2** is the resident `open(context)` shape tested against the staged
-5.1.84 RPC surface: live input delivery while a turn is running, a follow-up
+shape. **v2** is the resident `open(context)` shape: live input delivery while a turn is running, a follow-up
 turn after an acknowledged result, genuine progress events, cooperative
 cancellation, explicit permission refusal, and model-registry isolation. What
 is not implemented is refused rather than simulated: steering/follow-up on v1,
@@ -248,16 +247,23 @@ not list is not claimed: its specs run natively.
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
-/absolute/new/overlay/bin/omo.js --version # omo 5.1.84
-OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overlay/bin/omo.js
+bun /absolute/new/overlay/bin/omo.js --version # omo 5.1.99
+OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json bun /absolute/new/overlay/bin/omo.js
 ```
+
+On Windows, use absolute Windows paths and set
+`$env:OMO_EXTERNAL_SUBAGENTS_MANIFEST` in PowerShell before running the staged
+`bin/omo.js` with Bun. The standalone `omo.exe` is not a staging source.
 
 Staging copies the package into a new directory outside the source (staging the
 same destination twice fails) and patches only the overlay's
-`plugin/extensions/omo-task.js`, after checking the source is 5.1.84 with the
-expected plugin hash. A different version or hash is rejected before copying.
-The overlay can share dependencies with the installed package, so revalidate
-the runtime after an upstream upgrade rather than bypassing the guard.
+`plugin/extensions/omo-task.js`, after checking the source is 5.1.99 with task
+bundle SHA-256 `3c07589c10f123b7a75ed190390454c60ab9c2e6af6cf814492d6f55ecce9a6a`
+and all patch anchors match exactly once. A different version, hash, or patch
+layout is rejected before copying. When a flat npm install keeps dependencies
+beside the source package, the overlay shares them through a directory
+junction on Windows or a symlink on Linux. Revalidate the runtime after an
+upstream upgrade rather than bypassing the guard.
 Staging does not write to the source package. To roll back, use the stock `omo`
 launcher again; task history in the state directory stays intact.
 
@@ -265,7 +271,7 @@ Run the published Native integration tests against the pinned package:
 
 ```sh
 OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE=/absolute/path/to/omo-ai \
-  bun test ./extensions/external-subagents
+  bun test ./extensions/external-subagents --isolate
 ```
 
 The separate historical RPC probe used for the evidence below is not shipped
@@ -283,7 +289,7 @@ control, absence from the model list, and `set_model` refusal.
 
 ## 6. Verified scope and hard limits
 
-Proven on the staged isolated 5.1.84 run (exit 0; pinned unit suite 140
+Historical 5.1.84 acceptance (exit 0; pinned unit suite 140
 pass; syntax checks and `git diff --check` clean; installed task bundle
 SHA-256 still
 `d3608273730e8bcacece264fced79e468e049f528df3742909cce61a32bc65a7`):

@@ -40,6 +40,7 @@ export function childFor(spec, { modulePath, modelOverride, bound = false, reaso
   let acpFailed = false;
   let disposed = false;
   let cleanup;
+  let cleanupConfirmed = false;
   const cancellationNotes = new Set();
   function recordCancellation(error) {
     if (error?.code === "ACP_CANCEL_UNCONFIRMED") {
@@ -142,6 +143,7 @@ export function childFor(spec, { modulePath, modelOverride, bound = false, reaso
         } finally {
           transcript?.dispose();
         }
+        cleanupConfirmed = true;
       })();
     }
     return cleanup;
@@ -153,7 +155,10 @@ export function childFor(spec, { modulePath, modelOverride, bound = false, reaso
     get sessionId() { return transcript?.sessionId; },
     pid: undefined,
     effectiveModel: () => confirmedFrom(instance),
-    externalCancellationNote: () => [...cancellationNotes].join(" ") || undefined,
+    // Native teardown proceeds after its deadline even if our cleanup
+    // promise is still pending. Do not mistake that for a confirmed stop.
+    externalCancellationNote: () => [...cancellationNotes].join(" ") ||
+      (disposed && !cleanupConfirmed ? "External task cleanup was not confirmed; external effects may still have occurred." : undefined),
     externalCanSend: () => !disposed && !controller.signal.aborted && active && typeof instance?.send === "function",
     externalCanFollowUp: () => !disposed && !controller.signal.aborted && !active && !acpFailed && typeof instance?.followUp === "function",
     steer: (message, options) => deliver(message, "steer", options),

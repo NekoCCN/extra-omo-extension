@@ -92,9 +92,13 @@ function handle(m) {
     send({jsonrpc:"2.0",id:m.id,result:process.pid});
     process.stdin.pause();
   }
-}`, { requestTimeoutMs: 80, shutdownTimeoutMs: 50 });
+}`, { command: "node", requestTimeoutMs: 500, shutdownTimeoutMs: 100 });
   const pid = await transport.request("ready", {});
-  await expect(transport.notify("blocked", { data: "x".repeat(900000) })).rejects.toThrow(/write|closed/i);
+  // Fill the pipe, rather than assuming a single frame exceeds the host's
+  // pipe buffer. Use Node for its actual stdin pause on Windows.
+  const data = "x".repeat(900000);
+  const writes = Array.from({ length: 8 }, () => transport.notify("blocked", { data }));
+  await expect(Promise.all(writes)).rejects.toThrow(/ACP write timed out/);
   await transport.close();
   expect(() => process.kill(pid, 0)).toThrow();
 });

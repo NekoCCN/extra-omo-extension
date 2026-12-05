@@ -2,7 +2,7 @@
 
 Run an external [Agent Client Protocol](https://agentclientprotocol.com/) server as an OMO Native external subagent through a small, portable wrapper. This is the public reusable surface under `extensions/external-subagents/acp/`. It is **not** a model, not a vendor installer, and not an OMO distribution.
 
-Target native: **OMO Native 5.1.84 only**. The staged overlay refuses any other source version or task-bundle hash before copying (see `stage.js`). Native composition, admission, planning, and recovery stay native-owned; see `NATIVE-CONTRACT.md` for the pinned interface and `ACP-CAPABILITIES.md` for the evidence-backed compatibility matrix. Do not claim native parity from a protocol handshake.
+Target native: **`omo-ai` 5.1.99 only**. The staged overlay refuses any other source version or task-bundle hash before copying (see `stage.js`). Native composition, admission, planning, and recovery stay native-owned; `NATIVE-CONTRACT.md` and `ACP-CAPABILITIES.md` retain the historical 5.1.84 audit and compatibility evidence. Do not claim native parity from a protocol handshake.
 
 ## 1. What the wrapper is and is not
 
@@ -313,7 +313,7 @@ The historical handshake, live smoke, and RPC probes cited as evidence below wer
 
 ## 9. Version gate and platforms actually probed
 
-- OMO Native **5.1.84**, task-bundle SHA-256 `d3608273730e8bcacece264fced79e468e049f528df3742909cce61a32bc65a7` (checked by `stage.js` before copying).
+- npm `omo-ai` **5.1.99**, task-bundle SHA-256 `3c07589c10f123b7a75ed190390454c60ab9c2e6af6cf814492d6f55ecce9a6a` (checked by `stage.js` before copying). The standalone executable is not a source package.
 - Pinned extension suite: **177 pass, 0 fail**, plus **14** isolated staged RPC checks (including real native DAG cancellation) at the plan checkpoint; syntax and diff checks clean; installed bundle hash unchanged.
 - ACP observations dated 2026-12-01, Linux x86-64, no paid or authenticated model turns:
   - first-party server 1.5.20 (clean-home `initialize` + `session/new` without credentials; proposing wire 2 negotiated down to wire 1; empty-session close/resume/load succeeded; literal `session/steer` and `session/pause` returned method-not-found for those names only);
