@@ -6,7 +6,7 @@
   "description": "Community extensions for OmO Native: agent details, model routing, planning, and terminal UI.",
   "keywords": ["pi-package", "omo-native", "extensions"],
   "scripts": {
-    "test": "bun test ./extensions"
+    "test": "bun test ./extensions --isolate"
   },
   "dependencies": {
     "jsonc-parser": "3.3.1"
