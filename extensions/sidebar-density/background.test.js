@@ -8,6 +8,7 @@ const keys = {
 };
 const nativeTui = process.env.BACKGROUND_TEST_PI_TUI;
 const tuiExports = nativeTui ? await import(nativeTui) : {
+  Container: class {}, Text: class {}, Input: class {},
   Key: keys,
   matchesKey: (data, key) => data === key,
   truncateToWidth: (text, width) => Bun.stringWidth(text) <= width

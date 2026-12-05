@@ -46,6 +46,7 @@ function attach(tui, theme, { ctx, bg }) {
   const previousOpenUrl = tui.openUrl;
   let active = true;
   let leaf;
+  let branchRead;
   let phases = [];
   let agentsPainted = false;
   const wrappedWidgets = new WeakSet();
@@ -82,15 +83,35 @@ function attach(tui, theme, { ctx, bg }) {
     for (const entry of layoutNode?.entries ?? []) hideNativeTodo(entry.component, seen);
   }
 
+  // Layout is synchronous; refresh the TODO cache once per leaf without blocking it.
+  async function refreshTodo(leafId, signal) {
+    let branch;
+    try {
+      branch = await ctx.sessionManager.getBranch(leafId, { signal });
+    } catch {
+      // A disposed session or unreadable transcript must not break the TUI.
+      // With no sidebar TODOs, the native TODO widget remains available.
+    }
+    if (signal.aborted || !mounted() || ctx.sessionManager.getLeafId() !== leafId) return;
+    const entry = branch?.findLast((item) =>
+      (item.type === "custom" && item.customType === "senpi.todo-state" && Array.isArray(item.data?.phases)) ||
+      (item.type === "message" && item.message?.role === "toolResult" &&
+        item.message.toolName === "todo" && Array.isArray(item.message.details?.phases)));
+    phases = entry?.data?.phases ?? entry?.message?.details?.phases ?? [];
+    tui.requestRender();
+  }
+
   const decorated = function () {
     const nextLeaf = ctx.sessionManager.getLeafId();
     if (leaf !== nextLeaf) {
       leaf = nextLeaf;
-      const entry = ctx.sessionManager.getBranch().findLast((item) =>
-        (item.type === "custom" && item.customType === "senpi.todo-state" && Array.isArray(item.data?.phases)) ||
-        (item.type === "message" && item.message?.role === "toolResult" &&
-          item.message.toolName === "todo" && Array.isArray(item.message.details?.phases)));
-      phases = entry?.data?.phases ?? entry?.message?.details?.phases ?? [];
+      branchRead?.abort();
+      if (leaf == null) {
+        phases = [];
+      } else {
+        branchRead = new AbortController();
+        void refreshTodo(leaf, branchRead.signal);
+      }
     }
     if (visible()) hideNativeTodo(left.component, new Set());
     return describe.call(root);
@@ -128,6 +149,7 @@ function attach(tui, theme, { ctx, bg }) {
     })),
     dispose() {
       active = false;
+      branchRead?.abort();
       unsubscribe();
       if (tui.openUrl === openUrl) tui.openUrl = previousOpenUrl;
       if (root[layout] === decorated) root[layout] = describe;
