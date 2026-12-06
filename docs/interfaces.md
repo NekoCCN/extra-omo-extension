@@ -1,11 +1,13 @@
 # Extension commands
 
-These interfaces were tested on **OmO Native 5.1.84**. The menus below run
-inside OmO itself; no terminal multiplexer is required.
+The original interfaces were tested on **OmO Native 5.1.84**. The
+`prompts` command was verified on **5.1.99**. The menus
+run inside OmO itself; no terminal multiplexer is required.
 
 | Command | OmO TUI | RPC and CLI |
 | --- | --- | --- |
 | `mode` | Pick the current session's mode | Show or change `omo`, `standard`, or `bot` |
+| `prompts` | Manage saved prompts and choose when they apply | RPC only: list, read, add, update, or remove prompts |
 | `auto-compact` | Inspect usage and preview a model's reserve boundary | Show, preview, set, or remove the user override |
 | `subagent-model` | Create and search native routes; edit ACP bindings and model-specific Thinking | Create, list, show, probe ACP bindings, or apply a confirmed edit |
 | `acp-health` | Select, refresh, and inspect an adapter's advertised models | Run preflight; optionally verify one role with a model turn |
@@ -75,6 +77,44 @@ Legacy ACP automation remains supported: `/acp-health ROLE --json`
 and bare `/acp-health --json` emit the original `ACP_HEALTH ` notification.
 To use the new receipt even when listing all roles, pass
 `/acp-health --json {}`.
+
+## Prompt library
+
+Open `/prompts` to add, edit, rename, enable, disable, or delete a prompt
+in the native TUI. The library is shared by sessions under the same
+agent home (`prompts.json`), not by Git repositories. A new prompt is
+saved disabled. Disabling it keeps its text and schedule; deleting it
+removes the entry and requires confirmation.
+
+`start-and-compact` is the default schedule. It applies on the first
+normal prompt turn of a conversation and the first normal prompt turn
+after each successful compaction. `always` applies on every normal
+prompt turn. No extra turn is started, and workers and background
+delivery turns do not receive these prompts.
+
+The prompt library does not manage the built-in planner. The independent
+`planning-guide` extension still provides planning guidance in OmO mode.
+Switching modes does not change your saved prompt entries or schedules.
+
+The extension appends enabled text to the host's system prompt. It does
+not alter `AGENTS.md`, grant permissions, or send a model request to
+manage the library. Store only text you intend to send to your model.
+
+For RPC, use `/prompts --json` followed by one of these JSON objects:
+
+| Action | Example request |
+| --- | --- |
+| List names and modes | `{"action":"list"}` |
+| Read the full text | `{"action":"get","name":"review"}` |
+| Add a prompt | `{"action":"add","name":"review","text":"Lead with findings.","mode":"start-and-compact"}` |
+| Enable or disable | `{"action":"update","name":"review","enabled":true}` |
+| Edit text, rename, or change schedule | `{"action":"update","name":"review","mode":"always"}` |
+| Delete | `{"action":"remove","name":"review","confirm":true}` |
+
+For an update, supply at least one of `text`, `nextName`, `mode`, and
+`enabled`.
+The management interface does not invoke a model. The standalone
+`omo-ext` CLI does not expose `prompts`.
 
 ## Configuration operations
 

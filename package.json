@@ -22,6 +22,7 @@
       "./extensions/auto-compact/index.js",
       "./extensions/herdr-status/index.js",
       "./extensions/planning-guide/index.js",
+      "./extensions/prompts/index.js",
       "./extensions/sidebar-density/index.js",
       "./extensions/subagent-model/index.js"
     ]

@@ -10,7 +10,7 @@
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的六个扩展。想用 ACP 的话，按下面的步骤单独配置。
+重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的七个扩展。想用 ACP 的话，按下面的步骤单独配置。
 
 只想开一个扩展？在 `settings.json` 的包配置里填它的路径：
 
@@ -25,7 +25,7 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 }
 ```
 
-TUI 扩展在 OmO Native **5.1.81**、Senpi **2026.11.19-5** 上测试过。已经手动装过的扩展，保留一份就好。
+早期的 TUI 扩展在 OmO Native **5.1.81**、Senpi **2026.11.19-5** 上测试过；`/prompts` 在 OmO Native **5.1.99** 上验证。已经手动装过的扩展，保留一份就好。
 
 ## 扩展一览
 
@@ -35,8 +35,15 @@ TUI 扩展在 OmO Native **5.1.81**、Senpi **2026.11.19-5** 上测试过。已�
 | `sidebar-density` | 压缩工具和 TODO 行，显示最多八个 **AGENTS**；从 **BACKGROUND** 看后台命令和监控。 |
 | `subagent-model` | 用 `/subagent-model` 修改原生路由，管理已显式启用的 ACP 角色绑定。 |
 | `auto-compact` | 用 `/auto-compact` 看上下文占用，为每个模型设置何时开始压缩。 |
-| `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot。 |
+| `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot；在 OmO 模式下注入规划指引。 |
+| `prompts` | 用 `/prompts` 管理自建提示词并设置注入时机。 |
 | `herdr-status` | 在 Herdr 里用已安装的 `sakura-nocturne`，不改全局主题。 |
+
+## 管理提示词
+
+打开 `/prompts` 新增或编辑提示词。新条目默认关闭；开启后，可选「会话首轮和每次压缩后的第一个正常回合」或「每个正常回合」。关闭保留正文和注入时机，删除需要确认。
+
+`/prompts` 和 `planning-guide` 可以独立加载。`/mode` 仍控制内置规划指引，不会改变你保存的提示词。机器调用见 [RPC 示例](docs/interfaces.md#prompt-library)。
 
 ## 把 ACP agent 当子代理派工
 

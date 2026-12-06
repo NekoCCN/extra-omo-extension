@@ -10,7 +10,7 @@ Extensions for [OmO Native](https://omo.dev/). Make the sidebar easier to scan, 
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-Restart OmO or run `/reload` in an idle session. This loads the six extensions listed in [`package.json`](package.json). Use the ACP setup below if you want external agents.
+Restart OmO or run `/reload` in an idle session. This loads the seven extensions listed in [`package.json`](package.json). Use the ACP setup below if you want external agents.
 
 To load just one extension, add its path to the package entry in `settings.json`:
 
@@ -25,7 +25,7 @@ To load just one extension, add its path to the package entry in `settings.json`
 }
 ```
 
-The TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11.19-5**. If you already installed one by hand, keep only one copy loaded.
+Earlier TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11.19-5**. `/prompts` was verified on OmO Native **5.1.99**. If you already installed an extension by hand, keep only one copy loaded.
 
 ## Extensions
 
@@ -35,8 +35,15 @@ The TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11.19-
 | `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
 | `subagent-model` | Edit native routes and manage opted-in ACP role bindings with `/subagent-model`. |
 | `auto-compact` | Check context usage with `/auto-compact` and choose when each model starts compacting. |
-| `planning-guide` | Switch the current session between OmO, Standard, and Bot with `/mode`. |
+| `planning-guide` | Switch the current session between OmO, Standard, and Bot with `/mode`; adds planning guidance in OmO mode. |
+| `prompts` | Manage reusable prompts and choose when enabled prompts are injected. |
 | `herdr-status` | Use the installed `sakura-nocturne` theme inside Herdr without changing your global theme. |
+
+## Manage prompts
+
+Open `/prompts` to add or edit a reusable prompt. New entries are saved disabled. Enable one to use it on the first normal turn and the first normal turn after compaction, or on every normal turn. Disabling keeps the text and schedule; deleting requires confirmation.
+
+`/prompts` is independent of `planning-guide`: you can load either on its own. `/mode` still controls the built-in planning guidance, not your saved prompts. See the [RPC examples](docs/interfaces.md#prompt-library).
 
 ## Run an ACP agent as a subagent
 
