@@ -1,29 +1,26 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { isDeepStrictEqual } from "node:util";
+import { CommandError, machineCommand, requireFields } from "../shared/command.js";
 import { botGuidance, filterGlobalGuidance } from "./mode-prompt.js";
-import { blockedLaunch, botPinChoices, dispatchSchema, dispatchRequest, failure, nativeDetails } from "./dispatch.js";
+import { blockedLaunch, workflowSchema } from "./dispatch.js";
 
 /**
  * @typedef {"omo" | "standard" | "bot"} Mode
- * @typedef {import("./dispatch.js").DispatchRequest} DispatchRequest
- * @typedef {{ready: boolean, pending?: string | undefined, used?: boolean, planId?: string | undefined}} Issuance
- * @typedef {{id: string, issuance: Issuance, abort: AbortController, request: DispatchRequest, allowedId?: string}} Admission
  * @typedef {import("./mode-prompt.js").PromptStart} PromptStart
- * @typedef {import("./dispatch.js").ToolContext & {
+ * @typedef {{
  *   agentDir: string,
+ *   issuedByModel?: boolean,
  *   sessionManager: {
  *     getHeader(): {spawnedBy?: object} | undefined,
  *     getSessionId(): string,
- *     getEntries(): {type: string, customType?: string, data?: {sessionId?: string, mode?: unknown},
- *       content?: unknown, timestamp?: string}[],
+ *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown},
+ *       content?: unknown, timestamp?: string}[]>,
  *   },
- *   ui: {notify(text: string, level: "info" | "warning"): void},
+ *   hasUI?: boolean, mode?: string,
+ *   ui: {notify(text: string, level: "info" | "warning"): void, custom?: (view: unknown) => Promise<unknown>},
  * }} SessionContext
  * @typedef {{toolName: string, toolCallId: string, parentToolCallId?: string, input: Record<string, unknown>}} ToolCall
  * @typedef {{role: string, customType?: string, timestamp?: number, content?: unknown}} ContextMessage
  * @typedef {{
- *   before_agent_start: PromptStart, session_start: object, session_shutdown: object,
- *   input: {attribution?: string, source: string, text: string, streamingBehavior?: string},
+ *   before_agent_start: PromptStart, session_start: object,
  *   context: {messages: readonly ContextMessage[]},
  *   message_end: {message: ContextMessage},
  *   tool_call: ToolCall,
@@ -34,13 +31,14 @@ import { blockedLaunch, botPinChoices, dispatchSchema, dispatchRequest, failure,
  *     options?: {previewSafe: true, runLast: true} | {mutatesMessages: false}): void,
  *   registerCommand(name: string, command: {description: string, handler(args: string, ctx: SessionContext): void}): void,
  *   registerTool(tool: {
- *     name: string, label: string, description: string, parameters: object, runs: "brain", exposure: "search",
+ *     name: string, label: string, description: string, parameters: object, runs: "brain",
  *     execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, update: unknown,
  *       ctx: SessionContext): Promise<unknown>,
  *   }): void,
  *   appendEntry(customType: string, data: {sessionId: string, mode: Mode}): void,
- *   executeTool(name: string, args: Record<string, unknown>, options: {signal: AbortSignal}):
- *     Promise<import("./dispatch.js").NativeResult>,
+ *   executeTool(name: string, args: Record<string, unknown>, options: {signal: AbortSignal | undefined}):
+ *     Promise<unknown>,
+ *   getActiveTools(): string[], getAllTools(): {name: string}[], setActiveTools(names: string[]): void,
  * }} PlanningHost
  */
 
@@ -60,62 +58,177 @@ function isMode(value) {
   return value === "omo" || value === "standard" || value === "bot";
 }
 
+export const MODE_OPTIONS = [
+  { value: "omo", blurb: "planning checkpoint + orchestration" },
+  { value: "standard", blurb: "plain instructions, no planning overlay" },
+  { value: "bot", blurb: "delegate edits and shell to native tasks" },
+];
+
+/** @param {unknown} current @returns {number} */
+export function initialModeIndex(current) {
+  const found = MODE_OPTIONS.findIndex((option) => option.value === current);
+  return found < 0 ? 0 : found;
+}
+
+/** @param {unknown} text @returns {number} terminal cells ignoring ANSI escapes */
+export function visibleCells(text) {
+  return [...String(text).replace(/\x1b\[[0-9;]*m/g, "")].length;
+}
+
+/**
+ * @param {number} selected @param {1 | -1} step @param {number} count
+ * @returns {number} wrap-around selection
+ */
+export function stepModeIndex(selected, step, count = MODE_OPTIONS.length) {
+  return (selected + step + count) % count;
+}
+
+/**
+ * Testable picker body shared by the TUI command. `tui` is the real TUI module
+ * or a stub with the same Key/matchesKey/truncateToWidth shape; state flows
+ * through getMode/setMode so the picker mutates the same mode as every path.
+ * @param {{ctx: SessionContext, tui: {Key: Record<string, unknown>, matchesKey: (data: unknown, key: unknown) => boolean, truncateToWidth: (text: string, width: number) => string, visibleWidth?: (text: string) => number}, getMode: () => Mode, setMode: (value: Mode) => void}} deps
+ */
+export async function pickModeWith({ ctx, tui, getMode, setMode }) {
+  let selected = initialModeIndex(getMode());
+  const cell = (text, width) => {
+    const line = tui.truncateToWidth(text, width);
+    const seen = typeof tui.visibleWidth === "function" ? tui.visibleWidth(line) : visibleCells(line);
+    return line + " ".repeat(Math.max(0, width - seen));
+  };
+  const choice = await ctx.ui.custom((_host, theme, _keys, done) => ({
+    render(viewWidth) {
+      const width = Math.min(Math.max(Number(viewWidth) || 40, 24), 56);
+      return [
+        cell(theme.bold(theme.fg("accent", "Session mode")), width),
+        cell(theme.fg("muted", "This session only"), width),
+        cell("", width),
+        ...MODE_OPTIONS.map((option, i) => {
+          const marker = i === selected ? "›" : " ";
+          const current = option.value === getMode() ? " (current)" : "";
+          const text = `${marker} ${option.value}${current}  ·  ${option.blurb}`;
+          return cell(i === selected ? theme.fg("accent", text) : text, width);
+        }),
+        cell("", width),
+        cell(theme.fg("dim", "↑↓ move · Enter ok · Esc keep"), width),
+      ];
+    },
+    handleInput(data) {
+      if (tui.matchesKey(data, tui.Key.escape) || tui.matchesKey(data, tui.Key.ctrl("c"))) return done(undefined);
+      if (tui.matchesKey(data, tui.Key.enter)) return done(MODE_OPTIONS[selected]);
+      if (tui.matchesKey(data, tui.Key.up)) selected = stepModeIndex(selected, -1);
+      if (tui.matchesKey(data, tui.Key.down)) selected = stepModeIndex(selected, 1);
+      _host.requestRender();
+    },
+  }));
+  if (!choice || choice.value === getMode()) {
+    ctx.ui.notify(`Session mode: ${getMode()}`, "info");
+    return;
+  }
+  setMode(choice.value);
+  ctx.ui.notify(`Session mode: ${getMode()}`, "info");
+}
+
 /** @param {PlanningHost} pi */
 export default function planningGuide(pi) {
   if (pi.sessionKind === "worker" || pi.sessionContext?.task_id) return;
   /** @type {Mode} */
   let mode = "omo";
-  /** @type {Issuance} */
-  let issuance = { ready: false };
-  /** @type {Admission | undefined} */
-  let active;
   /** @type {ContextMessage | undefined} */
   let liveUsage;
-  const workflowCall = new AsyncLocalStorage();
-
-  function invalidate() {
-    issuance = { ready: false };
-    active?.abort.abort();
+  // Bot is a dispatch desk. The official active-tool switch is the whole policy: the parent
+  // keeps only delegation and read-only inspection, so it cannot edit, run shell, or start a
+  // second kind of launch on its own. Launch, receipts, status, and cancellation stay native.
+  const botTools = ["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "todo", "send_file"];
+  /** @type {string[] | undefined} */
+  let savedTools;
+  // True only while run_workflow forwards its own call, so the tool_call fence can tell a
+  // forwarded start apart from a raw model-issued one.
+  let forwarding = false;
+  /** @param {SessionContext} ctx */
+  function syncActiveTools(ctx) {
+    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+    if (mode === "bot") {
+      savedTools ??= pi.getActiveTools();
+      const known = new Set(pi.getAllTools().map((tool) => tool.name));
+      pi.setActiveTools(botTools.filter((name) => known.has(name)));
+    } else if (savedTools) {
+      const restore = savedTools;
+      savedTools = undefined;
+      pi.setActiveTools(restore);
+    }
   }
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", async (_event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     liveUsage = undefined;
     const sessionId = ctx.sessionManager.getSessionId();
-    const saved = ctx.sessionManager.getEntries().findLast((entry) =>
+    const entries = await ctx.sessionManager.getEntries();
+    const saved = entries.findLast((entry) =>
       entry.type === "custom" && entry.customType === modeEntry && entry.data?.sessionId === sessionId);
     mode = isMode(saved?.data?.mode) ? saved.data.mode : "omo";
+    syncActiveTools(ctx);
   });
-  pi.on("session_shutdown", invalidate);
+
+  /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
+  function modeOperation(input, ctx) {
+    requireFields(input, ["value"]);
+    const { value } = input;
+    if (value !== undefined && !isMode(value)) {
+      throw new CommandError("invalid_arguments", "Expected value to be one of: omo, standard, bot.");
+    }
+    const previous = mode;
+    if (value === undefined || value === previous) return { mode, previous, changed: false };
+    if (ctx.sessionManager.getHeader()?.spawnedBy) {
+      throw new CommandError("unsupported", "Mode changes are not available in a spawned session.");
+    }
+    setMode(value, ctx);
+    return { mode: value, previous, changed: true };
+  }
+
+  /** @param {Mode} value @param {SessionContext} ctx */
+  function setMode(value, ctx) {
+    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
+    mode = value;
+    syncActiveTools(ctx);
+  }
+
+  /** @param {SessionContext} ctx */
+  async function pickMode(ctx) {
+    if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+      ctx.ui.notify(`Session mode: ${mode}`, "info");
+      return;
+    }
+    let tui;
+    try {
+      tui = await import("@earendil-works/pi-tui");
+    } catch {
+      ctx.ui.notify(`Session mode: ${mode}`, "info");
+      return;
+    }
+    return pickModeWith({ ctx, tui, getMode: () => mode, setMode: (value) => setMode(value, ctx) });
+  }
 
   pi.registerCommand("mode", {
     description: "Show or select this session's mode: standard, bot, omo",
-    handler(args, ctx) {
+    async handler(args, ctx) {
+      const machine = machineCommand(args, ctx, "mode", (input) => modeOperation(input, ctx));
+      if (machine !== undefined) return machine;
       if (ctx.sessionManager.getHeader()?.spawnedBy) return;
       const next = args.trim().toLowerCase();
       if (next && !isMode(next)) {
         ctx.ui.notify("Usage: /mode [standard | bot | omo]", "warning");
         return;
       }
-      if (isMode(next) && mode !== next) {
-        pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: next });
-        invalidate();
-        mode = next;
+      if (isMode(next)) {
+        if (mode !== next) setMode(next, ctx);
+        ctx.ui.notify(`Session mode: ${mode}`, "info");
+        return;
       }
-      ctx.ui.notify(`Session mode: ${mode}`, "info");
+      return pickMode(ctx);
     },
   });
 
-  pi.on("input", (event, ctx) => {
-    if (mode !== "bot" || ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (event.attribution !== "agent") {
-      invalidate();
-      if (event.attribution === "user" && !event.streamingBehavior) issuance.pending = event.text;
-    } else {
-      issuance.pending = undefined;
-      issuance.ready = false;
-    }
-  });
 
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
@@ -126,10 +239,7 @@ export default function planningGuide(pi) {
         systemPromptCache: "stable",
       };
     }
-    if (mode === "bot" && !event.preview) {
-      issuance.ready = event.trigger === "prompt" && issuance.pending !== undefined && event.prompt === issuance.pending;
-      if (event.trigger === "prompt") issuance.pending = undefined;
-    }
+    // A completion delivery never re-opens launching; only fresh human input does.
     const base = filterGlobalGuidance(event, ctx.agentDir);
     return {
       systemPrompt: mode === "bot" ? `${base}\n\n${botGuidance}` : base,
@@ -141,11 +251,12 @@ export default function planningGuide(pi) {
     if (message.role === "custom" && message.customType === usageReminderType) liveUsage = message;
   });
 
-  pi.on("context", (event, ctx) => {
-    if (mode !== "standard" || ctx.sessionManager.getHeader()?.spawnedBy) return;
+  pi.on("context", async (event, ctx) => {
+    if (mode === "omo" || ctx.sessionManager.getHeader()?.spawnedBy) return;
     // Some native loops project custom messages to user text before context runs.
     // Match their journal origin rather than removing a user message by text alone.
-    const usage = ctx.sessionManager.getEntries().filter((entry) =>
+    const entries = await ctx.sessionManager.getEntries();
+    const usage = entries.filter((entry) =>
       entry.type === "custom_message" && entry.customType === usageReminderType);
     const messages = event.messages.filter((message) => {
       if (message.role === "custom" && message.customType === usageReminderType) return false;
@@ -162,98 +273,37 @@ export default function planningGuide(pi) {
     if (messages.length !== event.messages.length) return { messages };
   }, { mutatesMessages: false });
 
-  pi.on("tool_call", (event, ctx) => {
-    if (mode !== "bot" || ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (botWorkspaceTools.has(event.toolName)) {
-      return { block: true, reason: "Bot delegates workspace writes and shell execution through omo_dispatch. Use read-only tools to inspect artifacts." };
-    }
-    const admission = active;
-    const originMatches = admission?.request.name === "workflow"
-      ? event.parentToolCallId === undefined && workflowCall.getStore() === admission
-      : event.parentToolCallId === admission?.id;
-    if (admission && originMatches && event.toolName === admission.request.name) {
-      if (issuance === admission.issuance && !admission.abort.signal.aborted &&
-          !admission.allowedId && isDeepStrictEqual(event.input, admission.request.args)) {
-        admission.allowedId = event.toolCallId;
-        return;
-      }
-      return { block: true, reason: "Bot launch permit expired, changed, or was already used." };
-    }
-    if (blockedLaunch(event.toolName, event.input)) {
-      if (event.toolName === "workflow" && event.input.action === "wait") {
-        return { block: true, reason: "Bot does not use workflow wait. Use workflow snapshot or the native status UI." };
-      }
-      return { block: true, reason: "Use omo_dispatch for Bot launches." };
-    }
-  });
-
+  // `workflow` is eval-only for the model, and Bot keeps `eval` out of the parent, so the one
+  // delegation the model cannot reach natively is a DAG start. This forwards it unchanged.
   pi.registerTool({
-    name: "omo_dispatch",
-    label: "OMO Bot dispatch",
-    description: `Bot only: start one native background task or nonblocking workflow. Use a custom role with an available explicit pin: ${botPinChoices}. Category and implicit routes are not admitted.`,
-    exposure: "search",
+    name: "run_workflow",
+    label: "Run workflow",
+    description: "Bot only: forward one native workflow action (start, snapshot, cancel) to the host's workflow tool.",
     runs: "brain",
-    parameters: dispatchSchema,
-    async execute(id, input, signal, _update, ctx) {
+    parameters: workflowSchema,
+    async execute(_id, input, signal, _update, ctx) {
       if (mode !== "bot" || !ctx.issuedByModel || ctx.sessionManager.getHeader()?.spawnedBy) {
-        return failure("Bot dispatch is only available to the model in the main Bot session.");
+        return { isError: true, content: [{ type: "text", text: "run_workflow is only available to the model in the main Bot session." }] };
       }
-      const current = issuance;
-      const request = dispatchRequest(input, ctx);
-      if (typeof request === "string") return failure(request);
-      if (active) return failure("A dispatch is already being admitted.");
-      const planId = request.afterTaskId;
-      if (planId ? current.planId !== planId : !current.ready || current.used) {
-        return failure("Dispatch needs fresh human input or the unconsumed task ID of this issuance's Bot plan.");
-      }
-
-      // Reserve before checking status or calling any other tool; sibling calls execute concurrently.
-      /** @type {Admission} */
-      const admission = { id, request, issuance: current, abort: new AbortController() };
-      active = admission;
-      const launchSignal = signal ? AbortSignal.any([signal, admission.abort.signal]) : admission.abort.signal;
+      const args = { ...input, action: typeof input.action === "string" ? input.action : "start" };
+      forwarding = true;
       try {
-        if (planId) {
-          const status = nativeDetails(await ctx.executeTool("task_output", { task_id: planId, mode: "status" }, { signal: launchSignal }));
-          const snapshot = status?.snapshot;
-          if (status?.kind !== "status" || snapshot?.task_id !== planId || snapshot.status !== "completed" ||
-              snapshot.parent_session_id !== ctx.sessionManager.getSessionId()) {
-            return failure("Native status did not prove that this session's planning task completed.");
-          }
-          if (!isDeepStrictEqual(request, dispatchRequest(input, ctx))) {
-            return failure("The implementation route could not be rechecked after reading native status.");
-          }
-        }
-        if (launchSignal.aborted || issuance !== current || mode !== "bot") {
-          return failure("Bot dispatch invalidated before native launch.");
-        }
-        // A lost or ambiguous launch receipt is not permission to try a second launch.
-        current.used = true;
-        current.planId = undefined;
-        const args = structuredClone(request.args);
-        const options = { signal: launchSignal };
-        // Workflow is a fixed eval-only tool on this host, absent from ctx.executeTool's nested registry.
-        const outcome = request.name === "workflow"
-          ? await workflowCall.run(admission, async () => {
-              const result = await pi.executeTool("workflow", args, options);
-              return { toolCall: { id: admission.allowedId }, result, isError: result.isError === true };
-            })
-          : await ctx.executeTool(request.name, args, options);
-        const details = nativeDetails(outcome);
-        const started = request.name === "task"
-          ? details?.mode === "spawn" && details.run_in_background === true &&
-            (details.status === "running" || details.status === "pending") &&
-            typeof details.task_id === "string" && /^st_[0-9a-f]{8}$/.test(details.task_id)
-          : details?.kind === "started" && typeof details.run_id === "string" && details.run_id.length > 0 &&
-            typeof details.reused === "boolean";
-        if (!admission.allowedId || outcome.toolCall?.id !== admission.allowedId || !started) {
-          return failure("Native launch was not confirmed; inspect native status instead of retrying.", outcome.result?.content);
-        }
-        if (request.plan && issuance === current && !launchSignal.aborted) current.planId = details?.task_id;
-        return outcome.result;
+        return await pi.executeTool("workflow", args, { signal });
       } finally {
-        active = undefined;
+        forwarding = false;
       }
     },
+  });
+  pi.on("tool_call", (event, ctx) => {
+    if (mode !== "bot" || ctx.sessionManager.getHeader()?.spawnedBy) return;
+    // The active-tool switch already hides everything else. Eval-only names and nested calls
+    // can still arrive by name, so refuse those here instead of adding a second policy layer.
+    if (botWorkspaceTools.has(event.toolName)) {
+      return { block: true, reason: "Bot delegates workspace writes and shell execution to a native task." };
+    }
+    const forwardedStart = forwarding && event.toolName === "workflow" && event.input.action === "start";
+    if (!forwardedStart && blockedLaunch(event.toolName, event.input)) {
+      return { block: true, reason: "Bot does not use this native action; the task engine reports completion on its own." };
+    }
   });
 }
