@@ -139,9 +139,10 @@ export default function planningGuide(pi) {
   // Bot is a dispatch desk. The official active-tool switch is the whole policy: the parent
   // keeps only delegation and read-only inspection, so it cannot edit, run shell, or start a
   // second kind of launch on its own. Launch, receipts, status, and cancellation stay native.
-  const botTools = ["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "todo", "send_file"];
+  const botTools = ["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "send_file"];
   /** @type {string[] | undefined} */
   let savedTools;
+  let backgroundTurn = false;
   // True only while run_workflow forwards its own call, so the tool_call fence can tell a
   // forwarded start apart from a raw model-issued one.
   let forwarding = false;
@@ -162,6 +163,7 @@ export default function planningGuide(pi) {
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     liveUsage = undefined;
+    backgroundTurn = false;
     const sessionId = ctx.sessionManager.getSessionId();
     const entries = await ctx.sessionManager.getEntries();
     const saved = entries.findLast((entry) =>
@@ -239,8 +241,8 @@ export default function planningGuide(pi) {
         systemPromptCache: "stable",
       };
     }
-    // A completion delivery never re-opens launching; only fresh human input does.
-    const base = filterGlobalGuidance(event, ctx.agentDir);
+    if (mode === "bot" && !event.preview) backgroundTurn = event.trigger !== "prompt";
+    const base = filterGlobalGuidance(event, ctx.agentDir, mode === "bot");
     return {
       systemPrompt: mode === "bot" ? `${base}\n\n${botGuidance}` : base,
       systemPromptCache: "stable",
@@ -296,6 +298,12 @@ export default function planningGuide(pi) {
   });
   pi.on("tool_call", (event, ctx) => {
     if (mode !== "bot" || ctx.sessionManager.getHeader()?.spawnedBy) return;
+    if (backgroundTurn) {
+      return { block: true, reason: "Bot only reports results on background turns. Wait for user input before using tools." };
+    }
+    if (event.toolName === "todo") {
+      return { block: true, reason: "Bot leaves task checklists to its workers; parent todos can trigger reminders." };
+    }
     // The active-tool switch already hides everything else. Eval-only names and nested calls
     // can still arrive by name, so refuse those here instead of adding a second policy layer.
     if (botWorkspaceTools.has(event.toolName)) {

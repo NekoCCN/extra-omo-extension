@@ -9,16 +9,6 @@
 // Only these workflow actions may pass the raw fence. `start` reaches the host exclusively
 // through run_workflow, which marks its own forwarded call.
 const passiveWorkflow = ["attach", "snapshot", "cancel", "cancel_node", "guide"];
-// Offered to the model as the pins it may name; the host validates the actual model.
-const magpiePins = [
-  "nekoccapi/gpt-6.2-sol",
-  "nekoccapi/gpt-6.1-terra",
-  "nekoccapi/muse-spark-1.3",
-  "nekoccapi/muse-spark-1.3-contributor",
-  "nekoccapi/muse-ember-1.0",
-];
-export const botPinChoices = `OpenAI or ChatGPT Subscription GPT-5 pins, or ${magpiePins.map((id) => `magpie/${id}`).join(", ")}`;
-
 /**
  * Native actions Bot never takes, because each one either starts work outside the task
  * engine's accounting or revives a finished child.

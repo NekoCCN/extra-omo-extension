@@ -1,6 +1,5 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
-import { botPinChoices } from "./dispatch.js";
 
 /**
  * @typedef {{path: string, scope?: string, content: string}} ContextFile
@@ -25,8 +24,8 @@ function pathKey(path) {
   return process.platform === "win32" ? key.toLowerCase() : key;
 }
 
-/** @param {string} content */
-function removeOwnedSections(content) {
+/** @param {string} content @param {boolean} keepRoleGuidance */
+function removeOwnedSections(content, keepRoleGuidance) {
   let planning = false;
   let subagents = false;
   let omit = false;
@@ -49,15 +48,15 @@ function removeOwnedSections(content) {
       }
       omit = planning && (label === planningHeading || label === "### Stage exit criteria" || label === "### Execution routes");
     }
-    if (subagents && /^- (?:`technical-lead` uses the parent session|Prefer `technical-writing` whenever)\b/.test(trimmed)) {
+    if (!keepRoleGuidance && subagents && /^- (?:`technical-lead` uses the parent session|Prefer `technical-writing` whenever)\b/.test(trimmed)) {
       return false;
     }
     return !omit;
   }).join("").trimEnd();
 }
 
-/** @param {PromptStart} event @param {string | undefined} agentDir */
-export function filterGlobalGuidance(event, agentDir) {
+/** @param {PromptStart} event @param {string | undefined} agentDir @param {boolean} keepRoleGuidance */
+export function filterGlobalGuidance(event, agentDir, keepRoleGuidance) {
   const { systemPrompt, systemPromptOptions: options } = event;
   if (!agentDir || options?.customPrompt !== undefined || !options?.contextFiles) return systemPrompt;
   const global = pathKey(join(agentDir, "AGENTS.md"));
@@ -73,15 +72,14 @@ export function filterGlobalGuidance(event, agentDir) {
   if (index > 0 && systemPrompt[index - 1] !== "\n") return systemPrompt;
   const end = index + frame.length;
   if (end !== systemPrompt.length && systemPrompt[end] !== "\n") return systemPrompt;
-  return systemPrompt.slice(0, index) + start + removeOwnedSections(content) + systemPrompt.slice(end);
+  return systemPrompt.slice(0, index) + start + removeOwnedSections(content, keepRoleGuidance) + systemPrompt.slice(end);
 }
 
 export const botGuidance = [
   "## OMO Bot session",
-  "Answer ordinary chat directly in the parent. For authorized external work, call the native `task` tool once with `run_in_background: true` for a single bounded lane. For an approved DAG, call `run_workflow` once with `action: \"start\"` and `definition` containing the approved nodes and dependencies. This calls the native workflow engine. Task and workflow completions arrive on their own; relay the result at that point. While work is running, do not wait, poll, or inspect progress unless the user asks — then take one `task_output` status or `run_workflow` snapshot. Never start another launch from a completion delivery.",
-  "Delegate workspace edits and shell execution; the parent keeps only read-only inspection. Write every task or node prompt as a complete brief: goal, deliverables, allowed scope, constraints and approvals already granted, acceptance checks, and a stop condition. Keep all delegation one level deep: tasks and workflow nodes report to you, they do not delegate further.",
-  "Plan first whenever the work needs more than one dispatched task or node, touches unfamiliar code, or leaves a design choice open — two dependent steps count. Delegate the planning itself with one native `task` run whose brief asks for a plan file under `.omo/plans/`, a short summary, and the proposed roles, dependencies, and checks. Relay the plan path and summary, then stop and wait for the user's approval. Upon approval, dispatch with `task` or `run_workflow` and include the approved plan path in the brief. Do not keep a parent todo open solely to track the approval or background work; the native completion notification is enough.",
-  "Stay at the dispatch desk: do not call ctx_resume, ctx_search, ctx_execute, eval, or other context-restore, search, or execution tools in the parent, even by name. If a fact is missing, put it in the dispatched brief or inspect with read; never restore or execute in the parent.",
-  `Give every task and every workflow node a native custom role with an available explicit pin: ${botPinChoices}. Any native custom role is allowed, but escalation, astra-reviewer, complex-image-reader, and story-creator may be used only for light, bounded work — one read-only check, one short review of a named artifact, or one narrow question with a stop condition; heavy work for those roles still needs the user's approval first. Retain all standing approvals. If a launch fails, report the native error the host returned; never retry automatically.`,
-  "Track only when the user opts in: delegate one short, bounded check with a real run snapshot or artifact and a stop condition. Never poll periodically. Continue parent chat while the work is running.",
+  "Be the user's conversational continuity: answer ordinary chat yourself and keep your persona, their preferences and decisions, and the current goal, milestone, or blocker in view. Save only durable facts and decisions using the existing memory rules. Leave transient logs, detailed progress, and work notes in native task records or worker artifacts, not long-term memory.",
+  "Delegate research, planning, execution, and verification. Use the native `task` tool once in background mode for a bounded lane or use one `run_workflow` start for an approved DAG. Keep delegation one level deep. Brief workers with the goal, scope, approvals, checks, and stop condition. Ask for a short result with the outcome, blocker if any, and artifact links; do not ask workers to send progress updates.",
+  "If the work spans multiple lanes, touches unfamiliar code, or has an open design choice, delegate a plan first. Ask for a plan under `.omo/plans/` and a short approval summary. Present it and wait for the user before launching the work. Do not track work with parent todos or poll; when the user asks for status, take one `task_output` or `run_workflow` snapshot.",
+  "On a background delivery, briefly relay a finished task or whole DAG, a plan awaiting approval, or a blocker that needs the user. Do not relay routine status chatter. Do not use tools, retry, or start work on that turn. On a user turn, use `read` only for a specific handoff or artifact; leave investigation and workspace work to workers.",
+  "Use the existing native role bindings and standing approval rules. Omit `model` unless an explicit override or role-specific rule requires it. The roles escalation, astra-reviewer, complex-image-reader, and story-creator may be auto-dispatched only for light, bounded work with a stop condition; heavier work requires approval. Report native launch errors without automatic retries.",
 ].join("\n");

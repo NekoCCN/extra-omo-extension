@@ -177,7 +177,7 @@ test("Bot narrows the parent tool set to the dispatch desk and restores it on mo
   const session = host();
   const full = session.activeTools();
   await session.mode("bot");
-  expect(session.activeTools()).toEqual(["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "todo", "send_file"]);
+  expect(session.activeTools()).toEqual(["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "send_file"]);
   await session.mode("omo");
   expect(session.activeTools()).toEqual(full);
   session.addActiveTool("custom_inspector");
@@ -185,6 +185,20 @@ test("Bot narrows the parent tool set to the dispatch desk and restores it on mo
   expect(session.activeTools()).not.toContain("custom_inspector");
   await session.mode("standard");
   expect(session.activeTools()).toEqual([...full, "custom_inspector"]);
+});
+
+test.each(["delivery", "extension"])("a background %s can report but cannot start or inspect work", async (trigger) => {
+  const session = await bot();
+  session.prompt({ trigger });
+  session.prompt({ trigger: "prompt", preview: true });
+  expect(session.guard("task", { ...task.task, run_in_background: true })?.block).toBe(true);
+  expect(session.guard("run_workflow", { definition: dag.workflow })?.block).toBe(true);
+  expect(session.guard("task_output", { task_id: planId })?.block).toBe(true);
+
+  session.prompt();
+  expect(session.guard("task", { ...task.task, run_in_background: true })).toBeUndefined();
+  expect(session.guard("task_output", { task_id: planId })).toBeUndefined();
+  expect(session.guard("todo", { op: "init", items: ["Chase progress"] })?.block).toBe(true);
 });
 
 test("a spawned child keeps the full tool set even when the parent mode is bot", async () => {
