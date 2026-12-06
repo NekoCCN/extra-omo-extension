@@ -85,6 +85,12 @@ mock.module("@earendil-works/pi-tui", () => {
     }
   }
   return {
+    Input: class {
+      value = "";
+      getValue() { return this.value; }
+      handleInput(data) { this.value += data; }
+      render() { return [`⌕ ${this.value}`]; }
+    },
     Key,
     matchesKey: (data, def) => data === RAW[def],
     ScrollView,
@@ -140,7 +146,7 @@ function makeTui(rows = 30, cols = 80) {
 
 function install() {
   const handlers = new Map();
-  const pi = { on: (event, handler) => handlers.set(event, handler) };
+  const pi = { on: (event, handler) => handlers.set(event, handler), registerCommand() {} };
   agentDetailStyle(pi);
   return handlers;
 }
@@ -311,4 +317,82 @@ test("matches the real baseline capture shape from before-agent-120-open", () =>
   const open = flatText(component.render(120));
   expect(open).toContain(tail);
   expect(open).toContain("Native transcript capped by host");
+});
+
+test("Tab reveals the focused fold outside the current viewport and keeps the close hint", () => {
+  const frame = frameLines([...HEAD, "", ...BODY.slice(0, 3),
+    ...Array.from({ length: 16 }, (_, i) => `user: sample ${i}`), ...BODY.slice(3)], "esc close");
+  const { component } = openOverlay(frame, 14, 56);
+  const initial = component.render(52);
+  expect(initial.join("\n")).not.toContain("Tools ");
+  component.handleInput("\t");
+  const focused = component.render(52);
+  expect(focused).toHaveLength(initial.length);
+  expect(focused.join("\n")).toContain("› Tools");
+  expect(focused.at(-2)).toContain("Esc close");
+  component.handleInput("\r");
+  expect(component.render(52)).toHaveLength(initial.length);
+  expect(component.render(52).join("\n")).toContain("› Tools");
+});
+
+test("host capture notices stay within the fixed short viewport", () => {
+  const frame = frameLines([...HEAD, "", ...Array.from({ length: 30 }, (_, i) => `user: line ${i}`)],
+    "1-30/99999  ↑↓/wheel  esc close", 56);
+  const { component } = openOverlay(frame, 12, 56);
+  const initial = component.render(52);
+  expect(initial).toHaveLength(10);
+  expect(initial.join("\n")).toContain("of 99999 rows");
+  expect(initial.at(-2)).toContain("Esc close");
+  expect(initial.at(-1)).toMatch(/^╰─+╯$/u);
+});
+
+test("/agent-detail JSON returns only checked native status with no TUI calls", async () => {
+  const events = new Map();
+  const commands = new Map();
+  const taskId = "st_ui_fixture";
+  const executeTool = mock(async () => ({ content: [{ type: "text", text: "PRIVATE_TRANSCRIPT" }], details: {
+    kind: "status", snapshot: {
+      parent_session_id: "parent", task_id: taskId, status: "completed", final_response: "PRIVATE_RESPONSE",
+      error_message: "PRIVATE_ERROR", child_session_id: "PRIVATE_CHILD",
+    },
+  } }));
+  agentDetailStyle({ on: events.set.bind(events), registerCommand: commands.set.bind(commands), executeTool });
+  const notify = mock();
+  const custom = mock();
+  const setWidget = mock();
+  const ctx = { hasUI: true, mode: "tui", ui: { notify, custom, setWidget },
+    sessionManager: { getSessionId: () => "parent" } };
+  const command = commands.get("agent-detail");
+  expect(command?.handler).toBeFunction();
+  const invoke = async (args) => {
+    notify.mockClear();
+    await command.handler(args, ctx);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const message = notify.mock.calls[0][0];
+    expect(message).toStartWith("OMO_EXT_V1 ");
+    expect(message).not.toContain("PRIVATE_");
+    return JSON.parse(message.slice("OMO_EXT_V1 ".length));
+  };
+  expect(await invoke(`--json {"taskId":"${taskId}"}`)).toEqual({
+    version: 1, command: "agent-detail", ok: true,
+    result: { scope: "parent-session", taskId, status: "completed" },
+  });
+  expect(executeTool).toHaveBeenCalledWith("task_output", { task_id: taskId, mode: "status" });
+  executeTool.mockResolvedValueOnce({ details: { kind: "no_progress", task_id: taskId, status: "running" } });
+  expect((await invoke(`--json {"taskId":"${taskId}"}`)).result.status).toBe("running");
+  executeTool.mockResolvedValueOnce({ details: { kind: "status", snapshot: {
+    parent_session_id: "different-parent", task_id: taskId, status: "completed",
+  } } });
+  expect((await invoke(`--json {"taskId":"${taskId}"}`)).error.code).toBe("task_not_found");
+  executeTool.mockResolvedValueOnce({ details: { kind: "not_found", known_tasks: ["PRIVATE_OTHER"] } });
+  expect((await invoke(`--json {"taskId":"${taskId}"}`)).error.code).toBe("task_not_found");
+  executeTool.mockRejectedValueOnce(Object.assign(new Error("PRIVATE_HOST"), { code: "inactive_tool" }));
+  expect((await invoke(`--json {"taskId":"${taskId}"}`)).error.code).toBe("task_status_unavailable");
+  expect((await invoke("--json")).result).toMatchObject({ scope: "parent-session", reason: expect.any(String) });
+  for (const args of ['--json []', '--json {"status":"running"}', '--json {"taskId":"private/fs"}']) {
+    expect((await invoke(args)).error.code).toBe("invalid_arguments");
+  }
+  expect(executeTool).toHaveBeenCalledTimes(5);
+  expect(custom).not.toHaveBeenCalled();
+  expect(setWidget).not.toHaveBeenCalled();
 });

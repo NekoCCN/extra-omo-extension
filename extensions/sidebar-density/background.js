@@ -1,4 +1,5 @@
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { machineCommand, requireFields } from "../shared/command.js";
 import { createBackgroundData } from "./background-data.js";
 
 const overlayWidth = 64;
@@ -8,6 +9,10 @@ const frameRows = 4;
 const bodyStart = 2;
 const inset = 2;
 const loading = "Loading preview…";
+const stateStyle = {
+  Running: ["●", "accent"], Watching: ["◉", "accent"], Paused: ["‖", "warning"],
+  Ended: ["○", "muted"], Unlisted: ["○", "muted"],
+};
 
 function createBackgroundView(tui, theme, { readRows, preview, selection, close }) {
   let detail;
@@ -164,12 +169,19 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
         body = shown.map(({ key, role, state, title }) => {
           const selected = key === selection.key;
           const prefix = selected ? theme.fg("accent", "› ") : "  ";
+          const [mark, tone] = stateStyle[state] ?? stateStyle.Unlisted;
           const status = `${role.padEnd(8)}${state.padEnd(9)}`;
           const label = visibleWidth(status) + visibleWidth(prefix) + 8 <= inner
-            ? `${theme.fg("muted", status)}${title}` : title;
+            ? `${theme.fg("muted", role.padEnd(8))}${theme.fg(tone, state.padEnd(9))}${title}`
+            : `${theme.fg(tone, mark)} ${title}`;
           return line(prefix + label, selected ? "selectedBg" : "toolPendingBg");
         });
-        if (body.length === 0) body.push(line(theme.fg("muted", "No background tasks")));
+        if (body.length === 0) {
+          const empty = "No background tasks";
+          body.push(line(theme.fg("muted", visibleWidth(empty) <= inner ? empty : "No tasks")));
+          const hint = "Shell jobs and monitors appear here.";
+          if (page > 1 && visibleWidth(hint) <= inner) body.push(line(theme.fg("dim", hint)));
+        }
       }
       const action = detail ? "Esc back" : "Esc close";
       const range = total > page ? `${offset + 1}–${Math.min(offset + page, total)}/${total}` : "";
@@ -246,7 +258,12 @@ export function createBackgroundTasks(pi) {
   });
   pi.registerCommand("background", {
     description: "Inspect background shell jobs and monitors",
-    handler(_args, ctx) {
+    handler(args, ctx) {
+      const result = machineCommand(args, ctx, "background", (input) => {
+        requireFields(input, []);
+        return data.machineSummary(ctx);
+      });
+      if (result) return result;
       if (ctx.hasUI && ctx.mode === "tui") return open(ctx);
     },
   });

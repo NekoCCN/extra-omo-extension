@@ -1,0 +1,134 @@
+import { expect, test } from "bun:test";
+import { formatReceipt } from "./cli-format.js";
+
+test("readable native assignment output identifies backend, model, and next-runtime scope", () => {
+  const binding = { backend: "external-test", model: "model-one" };
+  const list = formatReceipt({ ok: true, command: "subagent-model", result: {
+    routes: [{ kind: "native", section: "agents", name: "worker", primary: "native/model", acpBinding: binding }],
+  } });
+  const saved = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "native", name: "worker", acpBinding: binding, changed: true, scope: "next_staged_runtime",
+  } });
+  expect(list).toContain("external-test");
+  expect(list).toContain("model-one");
+  expect(saved).toContain("external-test");
+  expect(saved).toContain("model-one");
+  expect(saved).toMatch(/staged/i);
+});
+
+test("bound compact list shows ACP before the native model", () => {
+  const list = formatReceipt({ ok: true, command: "subagent-model", result: {
+    routes: [{ kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available",
+      acpBinding: { backend: "external-test", model: "model-one" } }],
+  } });
+  expect(list.indexOf("ACP external-test")).toBeGreaterThan(-1);
+  expect(list.indexOf("ACP external-test")).toBeLessThan(list.indexOf("native native/model"));
+  expect(list).toMatch(/next staged runtime/);
+});
+
+test("bound role detail keeps ACP as primary and native settings for after clearing", () => {
+  const detail = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "native", section: "agents", name: "worker", primary: "native/model", reasoning: "high",
+    status: "available", acpBinding: { backend: "external-test", model: "model-one" },
+  } });
+  expect(detail).toMatch(/Model\s+ACP external-test \/ model-one/);
+  expect(detail).toMatch(/Native model \(after clearing\)\s*native\/model/);
+  expect(detail).toMatch(/Thinking\s+n\/a \(bound to ACP\)/);
+  expect(detail).toMatch(/Native thinking \(after clearing\)\s*high/);
+});
+
+test("ACP Thinking output distinguishes the saved override, observed value and native fallback", () => {
+  const binding = { backend: "external-test", model: "model-one", reasoning: "medium" };
+  const route = { kind: "native", section: "agents", name: "worker", primary: "native/model", reasoning: "high",
+    status: "available", acpBinding: binding };
+  const receipt = (result) => formatReceipt({ ok: true, command: "subagent-model", result });
+  expect(receipt(route)).toMatch(/ACP Thinking \(saved\)\s+medium/);
+  expect(receipt(route)).toMatch(/Native thinking \(after clearing\)\s+high/);
+  expect(receipt({ routes: [route] })).toContain("Thinking medium");
+  expect(receipt({ ...route, changed: true, scope: "next_staged_runtime" })).toMatch(/ACP Thinking \(saved\)\s+medium/);
+  const probe = receipt({ ...route, savedAcpBinding: binding, acpBinding: { backend: "external-test", model: "model-one" },
+    health: { role: "external-test", status: "ready", model: { selected: "model-one", choices: [] },
+      reasoning: { configured: null, selected: "low", choices: [{ id: "low" }, { id: "medium" }] } } });
+  expect(probe).toMatch(/ACP Thinking \(saved\)\s+medium/);
+  expect(probe).toMatch(/ACP Thinking \(reported\)\s+low/);
+  expect(probe).toMatch(/ACP Thinking choices\s+low, medium/);
+});
+
+test("null ACP model renders adapter default while detail stays bound", () => {
+  const list = formatReceipt({ ok: true, command: "subagent-model", result: {
+    routes: [{ kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available",
+      acpBinding: { backend: "external-test", model: null } }],
+  } });
+  const detail = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available",
+    acpBinding: { backend: "external-test", model: null },
+  } });
+  expect(list).toContain("adapter default");
+  expect(detail).toContain("adapter default");
+  expect(detail).toMatch(/Native model \(after clearing\)/);
+});
+
+
+test("unbound native list and detail output is unchanged", () => {
+  const list = formatReceipt({ ok: true, command: "subagent-model", result: {
+    routes: [{ kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available" }],
+  } });
+  const detail = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "native", section: "agents", name: "worker", primary: "native/model", reasoning: "high", status: "available",
+  } });
+  expect(list).not.toContain("ACP");
+  expect(detail).toMatch(/Model\s+native\/model/);
+  expect(detail).not.toMatch(/after clearing/);
+});
+
+test("same-name category and role receipts preserve their explicit identities", () => {
+  const binding = { backend: "external-test", model: null };
+  const receipt = (result) => formatReceipt({ ok: true, command: "subagent-model", result });
+  const list = receipt({ routes: [
+    { kind: "native", section: "agents", name: "worker", primary: "role/model", status: "available" },
+    { kind: "native", section: "categories", name: "worker", primary: "category/model", status: "available", acpBinding: binding },
+  ] });
+  expect(list).toContain("Role  ·  worker");
+  expect(list).toContain("Category  ·  worker  ·  ACP external-test");
+  expect(receipt({ kind: "native", section: "categories", name: "worker", acpBinding: binding,
+    changed: true, scope: "next_staged_runtime" })).toMatch(/Type\s+Category/);
+  expect(receipt({ kind: "native", section: "categories", name: "worker", acpBinding: binding }))
+    .toMatch(/Type\s+Category/);
+  const probe = receipt({ kind: "native", section: "categories", name: "worker", acpBinding: binding,
+    health: { role: "external-test", status: "ready", model: { configured: null, selected: "confirmed", choices: [] } } });
+  expect(probe).toMatch(/Type\s+Category/);
+  expect(probe).toMatch(/Selected\s+confirmed/);
+  expect(probe).toContain("ACP external-test / adapter default");
+});
+
+test("technical-lead output distinguishes ACP from its parent fallback", () => {
+  const receipt = (result) => formatReceipt({ ok: true, command: "subagent-model", result });
+  const bound = { kind: "native", section: "agents", name: "technical-lead", primary: "native/model",
+    followsParent: false, nativeFollowsParent: true, acpBinding: { backend: "external-test", model: null } };
+  expect(receipt({ routes: [bound] })).toContain("native follows parent");
+  expect(receipt(bound)).toMatch(/Native model \(after clearing\)\s*follows parent/);
+  expect(receipt({ routes: [{ ...bound, acpBinding: undefined, followsParent: true }] })).toContain("follows parent");
+});
+
+test("external probe continues to show backend health and configured versus selected model", () => {
+  const formatted = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "external", name: "external-test", health: {
+      role: "external-test", status: "ready", backend: "generic", auth: "unknown", verification: "not_run",
+      model: { configured: "configured-model", selected: "confirmed-model", choices: [{ id: "confirmed-model" }] },
+    },
+  } });
+  expect(formatted).toContain("external-test  ·  ready  ·  generic");
+  expect(formatted).toMatch(/Configured\s+configured-model/);
+  expect(formatted).toMatch(/Selected\s+confirmed-model/);
+  expect(formatted).toMatch(/Advertised\s+1/);
+});
+
+test("created route receipt identifies its category and restart requirement", () => {
+  const formatted = formatReceipt({ ok: true, command: "subagent-model", result: {
+    kind: "native", section: "categories", name: "new-route", changed: true,
+    scope: "user_config", restartRequired: true,
+  } });
+  expect(formatted).toMatch(/Type\s+Category/);
+  expect(formatted).toContain("new-route");
+  expect(formatted).toMatch(/restart/i);
+});

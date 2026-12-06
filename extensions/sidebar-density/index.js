@@ -140,6 +140,7 @@ function attach(tui, theme, { ctx, bg }) {
   return {
     root,
     showsAgents: () => visible() && agentsPainted,
+    agentLinksAvailable: () => mounted() && typeof previousOpenUrl === "function",
     agentActions: () => readAgentActions().map(({ url, label }) => ({
       label,
       run() {
@@ -162,7 +163,11 @@ export default function sidebarDensity(pi) {
   const bg = createBackgroundTasks(pi);
   let cleanup;
   let installed;
-  registerSidebarActions(pi, { bg, agents: () => installed?.agentActions() ?? [] });
+  registerSidebarActions(pi, {
+    bg,
+    agents: () => installed?.agentActions() ?? [],
+    agentLinksAvailable: () => installed?.agentLinksAvailable() ?? false,
+  });
   pi.on("session_shutdown", () => cleanup?.());
   pi.on("session_start", (_event, ctx) => {
     cleanup?.();

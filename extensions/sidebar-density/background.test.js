@@ -8,7 +8,14 @@ const keys = {
 };
 const nativeTui = process.env.BACKGROUND_TEST_PI_TUI;
 const tuiExports = nativeTui ? await import(nativeTui) : {
-  Container: class {}, Text: class {}, Input: class {},
+  Container: class {},
+  Text: class {},
+  Input: class {
+    value = "";
+    getValue() { return this.value; }
+    handleInput(data) { this.value += data; }
+    render() { return [`⌕ ${this.value}`]; }
+  },
   Key: keys,
   matchesKey: (data, key) => data === key,
   truncateToWidth: (text, width) => Bun.stringWidth(text) <= width
@@ -25,6 +32,7 @@ mock.module("./background-data.js", () => ({
   createBackgroundData: (pi) => fixtureData.get(pi) ?? createBackgroundData(pi),
 }));
 const { createBackgroundTasks } = await import("./background.js");
+const { registerSidebarActions } = await import("./sidebar-actions.js");
 
 const wake = "wake_source_state";
 function session(data) {
@@ -287,4 +295,118 @@ test("shutdown removes only its overlay, including a handle delivered after shut
   await late;
   expect(popup.stack).toEqual([other]);
   expect(reloaded.listeners.size).toBe(0);
+});
+
+test("the narrow background row shows the task state and a clipped wide title", async () => {
+  const current = source([job("a", "编译 服务器前端组件")]);
+  const popup = host({ width: 20 });
+  const closed = current.bg.open(popup.ctx);
+  await Promise.resolve();
+  const frame = popup.frame();
+  expect(frame.every((line) => Bun.stringWidth(line) === 20)).toBe(true);
+  expect(frame.join("\n")).toMatch(/›.*●.*编译/u);
+  expect(frame.at(-2)).toContain("Esc close");
+  popup.type(keys.escape);
+  await closed;
+});
+
+test("/background JSON returns only this runtime session's task states and counts", async () => {
+  const current = session();
+  const notify = mock();
+  const custom = mock();
+  const ctx = { hasUI: true, mode: "tui", ui: { notify, custom },
+    sessionManager: { getSessionId: () => "owner" } };
+  current.events.emit("session_start", {}, ctx);
+  current.events.emit(wake, { source: "terminal-background-sessions", items: [
+    { id: "build-1", description: "PRIVATE_LABEL", output: "PRIVATE_LOG" },
+  ] });
+  current.events.emit("terminal_monitor_state", { monitors: [
+    { id: "watch-1", description: "PRIVATE_MONITOR", filter: "PRIVATE_FILTER", paused: true },
+  ] });
+  const command = current.commands.get("background");
+  const invoke = async (args, context = ctx) => {
+    notify.mockClear();
+    await command.handler(args, context);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const message = notify.mock.calls[0][0];
+    expect(message).toStartWith("OMO_EXT_V1 ");
+    expect(message).not.toContain("PRIVATE_");
+    return JSON.parse(message.slice("OMO_EXT_V1 ".length));
+  };
+  expect(await invoke("--json")).toEqual({
+    version: 1, command: "background", ok: true, result: {
+      scope: "session", active: { shells: 1, monitors: 1 },
+      tasks: [{ id: "build-1", role: "shell", state: "running" }, { id: "watch-1", role: "monitor", state: "paused" }],
+    },
+  });
+  const other = { ...ctx, sessionManager: { getSessionId: () => "other" } };
+  expect((await invoke("--json", other)).error.code).toBe("background_unavailable");
+  expect((await invoke('--json {"preview":true}')).error.code).toBe("invalid_arguments");
+  current.events.emit("session_start", {}, other);
+  expect((await invoke("--json", other)).result).toEqual({
+    scope: "session", active: { shells: 0, monitors: 0 }, tasks: [],
+  });
+  expect(custom).not.toHaveBeenCalled();
+});
+
+test("/actions JSON reports capabilities without building a picker or reading Agent labels", async () => {
+  const commands = new Map();
+  const agents = mock(() => [{ label: "PRIVATE_LABEL", run: mock() }]);
+  const agentLinksAvailable = mock(() => true);
+  const open = mock();
+  const notify = mock();
+  const custom = mock();
+  const pi = { on() {}, registerCommand: commands.set.bind(commands) };
+  registerSidebarActions(pi, { bg: { open }, agents, agentLinksAvailable });
+  const command = commands.get("actions");
+  const invoke = async (args, mode) => {
+    notify.mockClear();
+    await command.handler(args, { hasUI: mode === "tui", mode, ui: { notify, custom } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    const message = notify.mock.calls[0][0];
+    expect(message).toStartWith("OMO_EXT_V1 ");
+    expect(message).not.toContain("PRIVATE_");
+    return JSON.parse(message.slice("OMO_EXT_V1 ".length));
+  };
+  expect(await invoke("--json", "rpc")).toMatchObject({
+    version: 1, command: "actions", ok: true, result: {
+      interactive: false,
+      actions: [
+        { id: "background", interactive: false, machineCommand: "/background --json" },
+        { id: "agent-detail", interactive: false, machineCommand: "/agent-detail --json", reason: expect.any(String) },
+      ],
+    },
+  });
+  expect(agentLinksAvailable).not.toHaveBeenCalled();
+  expect((await invoke("--json", "tui")).result).toMatchObject({
+    interactive: true, actions: [{ interactive: true }, { interactive: true }],
+  });
+  expect((await invoke('--json {"action":"open"}', "tui")).error.code).toBe("invalid_arguments");
+  expect(custom).not.toHaveBeenCalled();
+  expect(agents).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});
+
+test("the narrow /actions picker keeps Escape visible across filtering and empty state", async () => {
+  const commands = new Map();
+  const open = mock();
+  registerSidebarActions({ on() {}, registerCommand: commands.set.bind(commands) }, {
+    bg: { open }, agents: () => [{ label: "编译 worker", run: mock() }],
+  });
+  const popup = host({ width: 22 });
+  const closed = commands.get("actions").handler("", popup.ctx);
+  await Promise.resolve();
+  const initial = popup.frame();
+  expect(initial.join("\n")).toContain("› Background tasks");
+  expect(initial.at(-2)).toMatch(/Esc/u);
+  popup.type("unmatched");
+  const empty = popup.frame();
+  expect(empty).toHaveLength(initial.length);
+  expect(empty.join("\n")).toContain("No matches");
+  expect(empty.at(-2)).toContain("Esc");
+  popup.type(keys.enter);
+  expect(open).not.toHaveBeenCalled();
+  popup.type(keys.escape);
+  await closed;
+  expect(popup.stack).toHaveLength(0);
 });

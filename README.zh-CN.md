@@ -33,9 +33,9 @@ TUI 扩展在 OmO Native **5.1.81**、Senpi **2026.11.19-5** 上测试过。已�
 | --- | --- |
 | `agent-detail-style` | 点开 **AGENTS** 行，在固定大小的弹窗里滚动；长回复和工具组可以分别折叠。 |
 | `sidebar-density` | 压缩工具和 TODO 行，显示最多八个 **AGENTS**；从 **BACKGROUND** 看后台命令和监控。 |
-| `subagent-model` | 用 `/subagent-model` 改角色或分类的模型、思考档位和描述。 |
+| `subagent-model` | 用 `/subagent-model` 修改原生路由，管理已显式启用的 ACP 角色绑定。 |
 | `auto-compact` | 用 `/auto-compact` 看上下文占用，为每个模型设置何时开始压缩。 |
-| `planning-guide` | 在主会话提醒何时规划、何时用 `mass-ulw`，不往子代理的提示里塞这套规则。 |
+| `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot。 |
 | `herdr-status` | 在 Herdr 里用已安装的 `sakura-nocturne`，不改全局主题。 |
 
 ## 把 ACP agent 当子代理派工
@@ -44,7 +44,7 @@ TUI 扩展在 OmO Native **5.1.81**、Senpi **2026.11.19-5** 上测试过。已�
 
 ACP v1 会记录实际调用的工具和后端上报的成败。还没出结果的调用就显示没有结果。ACP v2 目前记录能归到本轮的文本。日志不写私有思考、原始工具参数或输出。测试中，未修改的 OmO Web **0.1.23** 直接读出了这份原生记录。
 
-先照[桥接指南](extensions/external-subagents/README.md)准备受信任的适配器和 manifest。把仓库克隆到本地后，用已安装的 OmO Native **5.1.84** 构建独立的 overlay：
+先照[桥接指南](extensions/external-subagents/README.md)准备受信任的适配器和 manifest。把仓库克隆到本地后，用已安装的 OmO Native **5.1.99** 构建独立的 overlay：
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
@@ -62,11 +62,23 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 
 后端配置示例在 [ACP 适配器指南](extensions/external-subagents/ACP-README.md)。各后端能做什么见[兼容矩阵](extensions/external-subagents/ACP-CAPABILITIES.md)，想看实现细节可以读 [Native 运行器接口](extensions/external-subagents/NATIVE-CONTRACT.md)。
 
+## TUI、RPC 和 CLI
+
+既可以在 TUI 用斜杠菜单，也可以通过原生 RPC 或 CLI 调用同一套操作。从已安装依赖的 checkout 运行：
+
+```sh
+node bin/omo-ext.js mode
+node bin/omo-ext.js auto-compact --data '{"action":"preview","percent":45}'
+node bin/omo-ext.js subagent-model --data '{"kind":"external"}' --json
+```
+
+[接口参考](docs/interfaces.md)列出了命令、请求和回执示例，以及 ACP 模型管理的启用条件。CLI 默认输出可读文本，加 `--json` 输出结构化结果。
+
 ## 开发与测试
 
 ```sh
 bun install
-bun test ./extensions
+bun run test
 ```
 
-测试使用本地夹具，不调用模型。要跑 Native 构建和 RPC 集成测试，先把 `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` 设为已安装的 `omo-ai` **5.1.84** 包的绝对路径。
+测试使用本地夹具，不调用模型。要跑 Native 构建和 RPC 集成测试，先把 `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` 设为已安装的 `omo-ai` **5.1.99** 包的绝对路径。

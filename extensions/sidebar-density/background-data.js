@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { CommandError } from "../shared/command.js";
 
 const recentLimit = 20;
 const branchLookback = 128;
@@ -89,6 +90,14 @@ export function createBackgroundData(pi) {
   const active = { Shell: new Map(), Monitor: new Map() };
   const recent = new Map();
   let retired = false;
+  let owner;
+
+  const currentRows = () => [...active.Shell.values(), ...active.Monitor.values(), ...[...recent.values()].reverse()];
+  function clearRows() {
+    active.Shell.clear();
+    active.Monitor.clear();
+    recent.clear();
+  }
 
   function notify() {
     for (const listener of listeners) listener();
@@ -155,18 +164,31 @@ export function createBackgroundData(pi) {
   pi.on("message_end", ({ message }) => {
     if (!retired && message?.role === "custom" && message.customType === monitorNotification) notify();
   });
+  pi.on("session_start", (_event, ctx) => {
+    const next = ctx.sessionManager?.getSessionId?.();
+    if (owner && next !== owner) clearRows();
+    owner = next;
+  });
   pi.on("session_shutdown", () => {
     retired = true;
     for (const stop of unsubscribe) stop?.();
-    active.Shell.clear();
-    active.Monitor.clear();
-    recent.clear();
+    clearRows();
     listeners.clear();
   });
 
   return {
+    machineSummary(ctx) {
+      if (retired || !owner || ctx.sessionManager?.getSessionId?.() !== owner) {
+        throw new CommandError("background_unavailable", "No background snapshot is bound to this session.");
+      }
+      return {
+        scope: "session",
+        active: { shells: active.Shell.size, monitors: active.Monitor.size },
+        tasks: currentRows().map(({ id, role, state }) => ({ id, role: role.toLowerCase(), state: state.toLowerCase() })),
+      };
+    },
     rows(ctx) {
-      const rows = [...active.Shell.values(), ...active.Monitor.values(), ...[...recent.values()].reverse()];
+      const rows = currentRows();
       const monitors = rows.filter(({ role }) => role === "Monitor");
       const latest = deliveredBatches(ctx, new Map(monitors.map(({ id, startedAtMs }) => [id, startedAtMs])));
       return rows.map(({ startedAtMs: _startedAtMs, ...row }) => {

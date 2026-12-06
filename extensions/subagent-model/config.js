@@ -1,4 +1,16 @@
 import { applyEdits, findNodeAtLocation, getNodeValue, modify, parseTree } from "jsonc-parser";
+import { CommandError } from "../shared/command.js";
+
+const legacyNames = {
+  agents: {
+    "omo-senpi-code-reviewer": "omo-native-code-reviewer",
+    "omo-senpi-gate-reviewer": "omo-native-gate-reviewer",
+    "omo-senpi-qa-executor": "omo-native-qa-executor",
+  },
+  categories: { deep: "deep-low" },
+};
+export const canonicalRouteName = (section, name) =>
+  Object.hasOwn(legacyNames[section], name) ? legacyNames[section][name] : name;
 
 function parseConfig(source) {
   const errors = [];
@@ -19,12 +31,48 @@ function configuredPath(root, section, name, profile) {
     .find((path) => findNodeAtLocation(root, path));
 }
 
-export function readRoute(source, section, name, profile, primary) {
+export function readRouteConfig(source, section, name, profile) {
   const root = parseConfig(source);
   const global = configuredPath(root, section, name);
   const scoped = profile ? configuredPath(root, section, name, profile) : undefined;
   const value = (path) => path ? getNodeValue(findNodeAtLocation(root, path)) : undefined;
-  const route = { ...value(global), ...value(scoped) };
+  return global || scoped ? { ...value(global), ...value(scoped) } : undefined;
+}
+
+export function createRoute(source, section, name, fields) {
+  const root = parseConfig(source);
+  const document = getNodeValue(root);
+  const layers = (scope) => [scope, ...Object.entries(scope ?? {})
+    .filter(([key, value]) => /^\[.+\]$/u.test(key) && value && typeof value === "object" && !Array.isArray(value))
+    .map(([, value]) => value)];
+  const scopes = [document, ...Object.values(document.profiles ?? {})];
+  if (scopes.some((scope) => layers(scope).some((layer) =>
+    layer?.[section] && Object.keys(layer[section]).some((key) =>
+      canonicalRouteName(section, key) === canonicalRouteName(section, name))))) {
+    throw new CommandError("route_exists", "Route already exists in user configuration.");
+  }
+  const edit = routeEditor(source, section, name);
+  edit.set([], fields);
+  return edit.source();
+}
+
+export function readTaskConfig(source, profile) {
+  const root = parseConfig(source);
+  const read = (path) => {
+    const node = findNodeAtLocation(root, path);
+    return node ? getNodeValue(node) : undefined;
+  };
+  return {
+    ...read(["task"]), ...read(["[senpi]", "task"]), ...read(["[native]", "task"]),
+    ...(profile ? {
+      ...read(["profiles", profile, "task"]), ...read(["profiles", profile, "[senpi]", "task"]),
+      ...read(["profiles", profile, "[native]", "task"]),
+    } : {}),
+  };
+}
+
+export function readRoute(source, section, name, profile, primary) {
+  const route = readRouteConfig(source, section, name, profile) ?? {};
   const rung = Array.isArray(route.models)
     ? route.models.find((entry) => entry?.model === primary)
     : undefined;

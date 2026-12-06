@@ -33,9 +33,9 @@ The TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11.19-
 | --- | --- |
 | `agent-detail-style` | Open an **AGENTS** row and scroll its fixed-size popup. Fold long replies and tool groups separately. |
 | `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
-| `subagent-model` | Change the model, thinking level, or description of a role or category with `/subagent-model`. |
+| `subagent-model` | Edit native routes and manage opted-in ACP role bindings with `/subagent-model`. |
 | `auto-compact` | Check context usage with `/auto-compact` and choose when each model starts compacting. |
-| `planning-guide` | Keep planning and `mass-ulw` guidance in the main session, out of child prompts. |
+| `planning-guide` | Switch the current session between OmO, Standard, and Bot with `/mode`. |
 | `herdr-status` | Use the installed `sakura-nocturne` theme inside Herdr without changing your global theme. |
 
 ## Run an ACP agent as a subagent
@@ -44,7 +44,7 @@ The [Agent Client Protocol](https://agentclientprotocol.com/) bridge runs an ext
 
 ACP v1 can record real tool calls and their reported success or failure. An unfinished call stays without a result. ACP v2 currently records text that can be attributed to the turn. The journal leaves out private reasoning, raw tool arguments and output. Unmodified OmO Web **0.1.23** read the same Native records during testing.
 
-Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of OmO Native **5.1.84**:
+Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of OmO Native **5.1.99**:
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
@@ -62,11 +62,29 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 
 See the [ACP adapter guide](extensions/external-subagents/ACP-README.md) for backend examples, the [compatibility matrix](extensions/external-subagents/ACP-CAPABILITIES.md) for what each peer can do, and the [Native runner contract](extensions/external-subagents/NATIVE-CONTRACT.md) for integration details.
 
+## TUI, RPC, and CLI
+
+Use the slash menus in the TUI or use the same operations programmatically via
+native RPC. From a checkout with dependencies installed, the plain CLI needs
+no interactive TUI:
+
+```sh
+node bin/omo-ext.js mode
+node bin/omo-ext.js auto-compact --data '{"action":"preview","percent":45}'
+node bin/omo-ext.js subagent-model --data '{"kind":"external"}' --json
+```
+
+See the [interface reference](docs/interfaces.md) for all commands, machine
+request/response examples, session ownership, and the external-model opt-ins.
+Terminal rendering stays in the TUI; headless requests return status or data,
+not simulated clicks, windows, or themes. CLI output is readable text by
+default and stable JSON with `--json`.
+
 ## Development
 
 ```sh
 bun install
-bun test ./extensions
+bun run test
 ```
 
-The tests use local fixtures and don't call a model. To include the Native staging and RPC tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of an installed `omo-ai` **5.1.84** package.
+The tests use local fixtures and don't call a model. To include the Native staging and RPC tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of an installed `omo-ai` **5.1.99** package.

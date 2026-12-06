@@ -5,11 +5,16 @@
   "type": "module",
   "description": "Community extensions for OmO Native: agent details, model routing, planning, and terminal UI.",
   "keywords": ["pi-package", "omo-native", "extensions"],
+  "bin": {
+    "omo-ext": "./bin/omo-ext.js"
+  },
+  "files": ["bin", "extensions", "docs", "README.md", "README.zh-CN.md"],
   "scripts": {
     "test": "bun test ./extensions --isolate"
   },
   "dependencies": {
-    "jsonc-parser": "3.3.1"
+    "jsonc-parser": "3.3.1",
+    "proper-lockfile": "4.1.2"
   },
   "pi": {
     "extensions": [

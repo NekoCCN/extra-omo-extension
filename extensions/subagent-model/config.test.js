@@ -1,6 +1,25 @@
 import { expect, test } from "bun:test";
 import { parse } from "jsonc-parser";
-import { selectPrimary, readRoute, setRouteField } from "./config.js";
+import { createRoute, selectPrimary, readRoute, setRouteField } from "./config.js";
+
+test("creating a route preserves JSONC comments and unrelated layers", () => {
+  const source = `{
+    // Preserve this setting.
+    "[opencode]": { "task": { "enabled": true } },
+    "[native]": { "agents": { "existing": { "description": "kept" } } }
+  }`;
+  const saved = createRoute(source, "categories", "new-category", {});
+  expect(saved).toContain("// Preserve this setting.");
+  expect(parse(saved)).toEqual({
+    "[opencode]": { task: { enabled: true } },
+    "[native]": { agents: { existing: { description: "kept" } }, categories: { "new-category": {} } },
+  });
+});
+
+test("creating a route cannot overwrite a __proto__ key in any profile", () => {
+  const source = '{"profiles":{"other":{"[native]":{"categories":{"__proto__":{"description":"keep"}}}}}}';
+  expect(() => createRoute(source, "categories", "__proto__", {})).toThrow();
+});
 
 test("changing the primary keeps the other rungs, per-model tuning and unrelated JSONC", () => {
   const source = `// User configuration

@@ -1,4 +1,5 @@
 import { Input, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { machineCommand, requireFields } from "../shared/command.js";
 
 const margin = { top: 1, right: 2, bottom: 1, left: 2 };
 
@@ -41,7 +42,7 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
     },
     render(width) {
       const height = tui.terminal.rows - margin.top - margin.bottom;
-      if (width < 6 || height <= frameRows) return [truncateToWidth("/actions · Esc close", width)];
+      if (width < 6 || height <= frameRows) return [truncateToWidth("Esc close", width)];
       page = Math.min(10, height - frameRows, choices.length);
       const start = Math.max(0, Math.min(selected - Math.floor(page / 2), results.length - page));
       const body = results.slice(start, start + page);
@@ -56,20 +57,26 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
       );
       const rule = "─".repeat(width - 2);
       const count = results.length > page ? ` · ${selected + 1}/${results.length}` : "";
-      const expandedHelp = `↑↓ Select · Enter Open · Esc Close${count}`;
-      const help = visibleWidth(expandedHelp) <= inner ? expandedHelp : `↑↓ · Enter · Esc${count}`;
+      const help = [
+        `Esc close · ↑↓ select · Enter open${count}`,
+        `Esc · ↑↓ · Enter${count}`,
+        `Esc${count} · ↑↓`,
+        "Esc",
+      ].find((text) => visibleWidth(text) <= inner) ?? "Esc";
+      const heading = visibleWidth(title) <= inner ? title : "Sidebar actions";
+      const empty = inner >= visibleWidth("No matching actions") ? "No matching actions" : "No matches";
       return [
         border(`╭${rule}╮`),
-        line(theme.fg("accent", theme.bold(title)), "customMessageBg"),
-        framed(search.render(inner)[0], "toolPendingBg"),
+        line(theme.fg("accent", theme.bold(heading)), "customMessageBg"),
+        line(search.render(inner)[0], "toolPendingBg"),
         ...Array.from({ length: page }, (_, index) => {
           const choice = body[index];
-          if (!choice) return line(index === 0 ? muted("No matching actions") : "");
+          if (!choice) return line(index === 0 ? muted(empty) : "");
           return start + index === selected
             ? line(`${theme.fg("accent", "› ")}${choice.label}`, "selectedBg")
             : line(`  ${choice.label}`);
         }),
-        ...(guidance ? [line(muted(guidance), "customMessageBg")] : []),
+        ...(guidance ? [line(muted(visibleWidth(guidance) <= inner ? guidance : "Agent links: /tasks"), "customMessageBg")] : []),
         line(muted(help), "customMessageBg"),
         border(`╰${rule}╯`),
       ];
@@ -77,7 +84,7 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
   };
 }
 
-export function registerSidebarActions(pi, { bg, agents }) {
+export function registerSidebarActions(pi, { bg, agents, agentLinksAvailable }) {
   let retire;
   pi.on("session_shutdown", () => {
     retire?.();
@@ -85,7 +92,24 @@ export function registerSidebarActions(pi, { bg, agents }) {
   });
   pi.registerCommand("actions", {
     description: "Search sidebar actions: Background tasks and native Agent details",
-    async handler(_args, ctx) {
+    async handler(args, ctx) {
+      const result = machineCommand(args, ctx, "actions", (input) => {
+        requireFields(input, []);
+        const interactive = Boolean(ctx.hasUI && ctx.mode === "tui" && typeof ctx.ui.custom === "function");
+        const agentLinks = interactive && Boolean(agentLinksAvailable());
+        return {
+          interactive,
+          actions: [
+            { id: "background", interactive, machineCommand: "/background --json" },
+            {
+              id: "agent-detail", interactive: agentLinks, machineCommand: "/agent-detail --json",
+              interactiveRequires: "native-agent-link",
+              ...(!agentLinks && { reason: interactive ? "Native sidebar links are unavailable." : "Only the visual overlay requires a TUI." }),
+            },
+          ],
+        };
+      });
+      if (result) return result;
       if (!ctx.hasUI || ctx.mode !== "tui" || retire) return;
       const entries = agents();
       const choices = [

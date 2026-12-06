@@ -1,20 +1,22 @@
-import { randomUUID } from "node:crypto";
-import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { CommandError, machineCommand } from "../shared/command.js";
 import { preview, setLimit } from "./config.js";
+import { loadUserSettings, machineAction, resolveModelWindow, writeSettings } from "./machine.js";
 
 const tokens = (value) => new Intl.NumberFormat("en-US").format(value);
 const limitLabel = (count, window) => `${(100 * count / window).toFixed(1)}% · ${tokens(count)} tokens`;
 
-function choose(ui, config, model, window, used) {
+function choose(ui, text, config, model, window, used) {
   const current = preview(config, model, window);
   const options = [...new Set([40, 50, 60, 70, current.baseline].filter((p) => p <= current.baseline))]
     .map((percent) => ({ label: `${percent}%`, percent }));
   options.push({ label: "自定义", custom: true }, { label: "移除本模型覆盖" });
-  return ui.custom((tui, theme, _keys, done) => {
-    let selected = options.length - 1;
+  return ui.custom((host, theme, _keys, done) => {
+    // Start on the current setting so the destructive reset is never the default.
+    let selected = options.findIndex((option) => option.percent !== undefined &&
+      preview(setLimit({ compaction: config }, model, window, option.percent).compaction ?? {}, model, window).limit ===
+        current.limit);
+    if (selected < 0) selected = options.findIndex((option) => option.custom);
     return {
       render(width) {
         const option = options[selected];
@@ -40,23 +42,33 @@ function choose(ui, config, model, window, used) {
           "",
           theme.fg("muted", "引擎可能更早压缩；增大预留也会影响响应和摘要预算。"),
           theme.fg("dim", "↑↓ 预览  ·  Enter 选择  ·  Esc 取消"),
-        ].map((line) => truncateToWidth(line, width));
+        ].map((line) => text.truncateToWidth(line, width));
       },
       handleInput(data) {
-        if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) return done(undefined);
-        if (matchesKey(data, Key.enter)) return done(options[selected]);
-        if (matchesKey(data, Key.up)) selected = (selected + options.length - 1) % options.length;
-        if (matchesKey(data, Key.down)) selected = (selected + 1) % options.length;
-        tui.requestRender();
+        if (text.matchesKey(data, text.Key.escape) || text.matchesKey(data, text.Key.ctrl("c"))) return done(undefined);
+        if (text.matchesKey(data, text.Key.enter)) return done(options[selected]);
+        if (text.matchesKey(data, text.Key.up)) selected = (selected + options.length - 1) % options.length;
+        if (text.matchesKey(data, text.Key.down)) selected = (selected + 1) % options.length;
+        host.requestRender();
       },
     };
   });
 }
 
-export default function autoCompact(pi) {
+export function registerAutoCompact(pi, loadTerminal) {
   pi.registerCommand("auto-compact", {
     description: "查看上下文用量并调整当前模型的提前压缩线",
-    async handler(_args, ctx) {
+    async handler(args, ctx) {
+      const machine = machineCommand(args, ctx, "auto-compact", async (input) => {
+        const { model, window } = resolveModelWindow(ctx);
+        const settings = await loadUserSettings(getAgentDir());
+        const { result, next } = machineAction(input, settings.value, model, window);
+        const receipt = { ...result, scope: "user", file: settings.file };
+        if (!next || next === settings.value || JSON.stringify(next) === JSON.stringify(settings.value)) return receipt;
+        await writeSettings(settings.path, settings.source, next);
+        return receipt;
+      });
+      if (machine !== undefined) return machine;
       if (!ctx.hasUI || ctx.mode !== "tui") return;
       const usage = ctx.getContextUsage();
       const window = usage?.contextWindow ?? ctx.model?.contextWindow;
@@ -65,12 +77,18 @@ export default function autoCompact(pi) {
         return;
       }
       const model = `${ctx.model.provider}/${ctx.model.id}`;
-      const path = join(getAgentDir(), "settings.json");
+      let settings;
       try {
-        const source = await readFile(path, "utf8");
-        const global = JSON.parse(source.replace(/^\uFEFF/u, ""));
-        const config = global.compaction ?? {};
-        const option = await choose(ctx.ui, config, model, window, usage?.tokens);
+        settings = await loadUserSettings(getAgentDir());
+      } catch (error) {
+        const reason = error instanceof CommandError ? error.message : "用户设置文件无法读取。";
+        ctx.ui.notify(`无法读取提前压缩设置：${reason}`, "error");
+        return;
+      }
+      const config = settings.value.compaction ?? {};
+      try {
+        const text = await loadTerminal();
+        const option = await choose(ctx.ui, text, config, model, window, usage?.tokens);
         if (!option) return;
         let percent = option.percent;
         if (option.custom) {
@@ -79,24 +97,21 @@ export default function autoCompact(pi) {
           if (value === undefined) return;
           percent = /^\d+$/u.test(value.trim()) ? Number(value) : NaN;
         }
-        const next = setLimit(global, model, window, percent);
-        if (next === global || JSON.stringify(next) === JSON.stringify(global)) return;
+        const next = setLimit(settings.value, model, window, percent);
+        if (next === settings.value || JSON.stringify(next) === JSON.stringify(settings.value)) return;
         const result = preview(next.compaction ?? {}, model, window);
         if (!await ctx.ui.confirm(`保存 ${model} 的提前压缩设置？`,
           `预留边界：${limitLabel(result.limit, window)}。引擎可能更早触发；预留也影响响应和摘要预算。只写用户设置；项目设置可覆盖。`)) return;
-        const tmp = `${path}.${randomUUID()}.tmp`;
-        const { mode } = await stat(path);
-        try {
-          await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { flag: "wx", mode });
-          if (await readFile(path, "utf8") !== source) throw new Error("设置已被其他操作修改，请重新打开菜单。");
-          await rename(tmp, path);
-        } finally {
-          await unlink(tmp).catch((error) => { if (error.code !== "ENOENT") throw error; });
-        }
+        await writeSettings(settings.path, settings.source, next);
         ctx.ui.notify("已保存当前模型的提前压缩设置；空闲重载后用于后续轮次。没有执行压缩。", "info");
       } catch (error) {
-        ctx.ui.notify(`无法保存提前压缩设置：${error.message}`, "error");
+        const reason = error?.code === "conflict" ? "设置已被其他操作修改，请重新打开菜单。" : error.message;
+        ctx.ui.notify(`无法保存提前压缩设置：${reason}`, "error");
       }
     },
   });
+}
+
+export default function autoCompact(pi) {
+  registerAutoCompact(pi, () => import("@earendil-works/pi-tui"));
 }
