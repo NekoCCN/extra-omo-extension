@@ -66,6 +66,10 @@ const peer = String.raw`
         chunk("-----BEGIN PRIVATE KEY-----\n");
         chunk("pem-body-secret\n-----END PRIVATE KEY-----\n");
         chunk("start of long line " + "x".repeat(20_000) + " beyond-display-limit\n" + ${JSON.stringify(paragraphBatch)});
+        const fence = String.fromCharCode(96).repeat(3);
+        chunk(fence + "js\n");
+        chunk("const continuity = true;\n");
+        chunk(fence + "\n");
         update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thought-secret" } });
         tool("foreign-read-id", undefined, "other", "Read /private/peer-tool-title");
         update({ sessionUpdate: "tool_call_update", toolCallId: "foreign-read-id",
@@ -263,6 +267,8 @@ pinned("a native ACP journal preserves live paragraphs and correlated safe termi
     expect(journal.raw).not.toContain("Terminal answer.");
     const liveText = journal.messages.filter((message) => message.role === "assistant")
       .flatMap((message) => message.content).filter((part) => part.type === "text").map((part) => part.text).join("");
+    expect(journal.messages.flatMap((message) => message.role === "assistant" ? message.content : [])
+      .some((part) => part.type === "text" && part.text.includes("```js\nconst continuity = true;\n```"))).toBe(true);
 
     await writeFile(join(cwd, "release"), "release");
     await run;

@@ -145,7 +145,7 @@ export function createToolProjection(backend) {
       const blocks = Array.isArray(update.content) ? update.content.slice(0, MAX_CONTENT_ITEMS) : [];
       const text = blocks.filter(block => block?.type === "content" && block.content?.type === "text")
         .map(block => block.content.text);
-      if (text.length && text.every(part => typeof part === "string" && part.length <= 8192)) {
+      if (text.length && text.every(part => typeof part === "string")) {
         const preview = toolResultPreview(text.join("\n\n"));
         if (preview) next.resultText = preview;
       }

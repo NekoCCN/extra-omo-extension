@@ -5,6 +5,8 @@ const MAX_TURN_TEXT = 64 * 1024;
 const MAX_SESSION_TEXT = 1024 * 1024;
 const MAX_TEXT_ROWS = 4096;
 const MAX_CALLS = 1024;
+const toolPreviewLimit = 2048;
+const toolPreviewOmitted = "[tool result preview truncated]";
 const hidden = "[redacted]";
 const pemMarker = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/giu;
 const pemBlock = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/giu;
@@ -25,8 +27,34 @@ function safeText(text) {
 }
 
 export function toolResultPreview(text) {
-  if (typeof text !== "string" || text.length > MAX_TEXT_ROW) return;
-  return safeText(text).slice(0, 2048).trim() || undefined;
+  if (typeof text !== "string") return;
+  const display = safeText(boundedPrefix(text, MAX_TEXT_ROW)).trim();
+  if (text.length <= MAX_TEXT_ROW && display.length <= toolPreviewLimit) return display || undefined;
+  const limit = toolPreviewLimit - toolPreviewOmitted.length - 1;
+  const prefix = (boundedPrefix(display, limit) || display.slice(0, limit)).trimEnd();
+  return prefix ? `${prefix}\n${toolPreviewOmitted}` : toolPreviewOmitted;
+}
+
+function* markdownParts(source) {
+  let opening;
+  let block = "";
+  for (const line of source.split(/(?<=\n)/u)) {
+    const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/u.exec(line);
+    if (opening) {
+      block += line;
+      if (fence && fence[1][0] === opening[0] && fence[1].length >= opening.length && !fence[2].trim()) {
+        yield { value: block, complete: true };
+        opening = undefined;
+        block = "";
+      }
+    } else if (fence && (fence[1][0] === "~" || !fence[2].includes("`"))) {
+      opening = fence[1];
+      block = line;
+    } else {
+      yield { value: line, complete: true };
+    }
+  }
+  if (block) yield { value: block, complete: false };
 }
 
 // This owns the display projection, not the conversation, adapter, or task record.
@@ -87,9 +115,9 @@ export async function openTranscript(openJournal, prompt, isActive) {
     // Redact the full flush before packing rows; a preview of one long
     // line must not consume the complete lines after it.
     let row = "";
-    for (const line of display.split(/(?<=\n)/u)) {
-      const ending = line.endsWith("\n") ? "\n" : "";
-      const preview = line.length <= MAX_TEXT_ROW ? line : line.slice(0, MAX_TEXT_ROW - ending.length) + ending;
+    for (const { value } of markdownParts(display)) {
+      const ending = value.endsWith("\n") ? "\n" : "";
+      const preview = value.length <= MAX_TEXT_ROW ? value : value.slice(0, MAX_TEXT_ROW - ending.length) + ending;
       if (row.length + preview.length > MAX_TEXT_ROW) {
         if (!appendTextRow(role, row)) return;
         row = "";
@@ -138,7 +166,13 @@ export async function openTranscript(openJournal, prompt, isActive) {
             // Controls can hide a marker in the raw text and shift offsets.
             end = complete !== rawLines || begin === 0 ? 0 : rest.lastIndexOf("\n", begin - 1) + 1;
           }
-          if (end > 0) {
+          let completeMarkdown = 0;
+          for (const { value, complete } of markdownParts(rest.slice(0, end))) {
+            if (!complete) break;
+            completeMarkdown += value.length;
+          }
+          end = completeMarkdown;
+          if (end > 0 && rest.slice(0, end).trim()) {
             text("assistant", rest.slice(0, end));
             position += end;
           }
