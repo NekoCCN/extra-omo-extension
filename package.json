@@ -6,7 +6,8 @@
   "description": "Community extensions for OmO Native: agent details, model routing, planning, and terminal UI.",
   "keywords": ["pi-package", "omo-native", "extensions"],
   "bin": {
-    "omo-ext": "./bin/omo-ext.js"
+    "omo-ext": "./bin/omo-ext.js",
+    "omo-session": "./bin/omo-session.js"
   },
   "files": ["bin", "extensions", "docs", "README.md", "README.zh-CN.md"],
   "scripts": {

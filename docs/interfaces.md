@@ -77,6 +77,33 @@ approval dialog opens. Default queries do not invoke a model. The sole
 inference opt-in is `verify:true` with `confirm:true` for a named role on
 `/acp-model`.
 
+## Restricted session modes
+
+`/mode` lists `liner`, `chat`, `pure`, and `purechat` alongside the existing
+live modes. Start a dedicated process with `omo-session --session-mode <mode>`
+(or `omo --session-mode <mode>` when using the integrated local launcher).
+To keep a conversation, close its current instance first and pass its file
+with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
+
+| Mode | Agent tools | Startup |
+| --- | --- | --- |
+| `liner` | Normal built-in tools except `eval`; no native Task, DAG, workpool or ACP dispatch | No command hooks or rule hooks; native MCP and ordinary skills remain available |
+| `chat` | Only `read`, `grep`, `find`, `ls`, `web_search`, `webfetch` where registered; direct shell input is also refused | Native hooks, MCP and ordinary skills can load |
+| `pure` | Ordinary built-in coding tools, including shell and editing | No MCP, Skills, command hooks or rule hooks |
+| `purechat` | Same read/search ceiling and shell refusal as `chat` | Same startup restrictions as `pure` |
+
+These dedicated launches bypass the ACP overlay and automatic user extensions.
+OmO's optional plugin is disabled, including its task engine and bundled
+integrations. Hook-free launches also skip project settings that could re-enable
+hooks and use a private copy of startup settings; changes to that copy are not
+saved to your original configuration. This is a session policy, not an OS sandbox.
+
+Entering or leaving a restricted mode does not hot-reload resources or change
+the current session journal. `/mode --json {"value":"purechat"}` from OmO
+returns `{"mode":"omo","previous":"omo","changed":false,"restartRequired":true,"requestedMode":"purechat"}`
+in the receipt's `result`, plus `sessionFile` when a saved file is available.
+To return to a normal mode, reopen without `--session-mode`, then use `/mode`.
+
 ## Prompt library
 
 Open `/prompts` to search your library or add, edit, rename, enable,

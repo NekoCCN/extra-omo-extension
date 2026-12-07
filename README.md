@@ -36,7 +36,7 @@ Earlier TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11
 | `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
 | `subagent-model` | Edit native routes and manage per-role/category ACP bindings and opted-in direct external defaults with `/subagent-model`. |
 | `auto-compact` | Check context usage with `/auto-compact` and choose when each model starts compacting. |
-| `planning-guide` | Switch the current session between OmO, Standard, and Bot with `/mode`; adds planning guidance in OmO mode. |
+| `planning-guide` | Switch between OmO, Standard, and Bot with `/mode`, or discover four restricted launch modes. |
 | `prompts` | Manage reusable prompts and choose when enabled prompts are injected. |
 | `herdr-status` | Use the installed `sakura-nocturne` theme inside Herdr without changing your global theme. |
 

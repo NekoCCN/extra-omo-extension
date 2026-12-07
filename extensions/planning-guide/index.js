@@ -1,6 +1,7 @@
 import { CommandError, machineCommand, requireFields } from "../shared/command.js";
 import { botGuidance, filterGlobalGuidance } from "./mode-prompt.js";
 import { blockedLaunch, workflowSchema } from "./dispatch.js";
+import { RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
 
 /**
  * @typedef {"omo" | "standard" | "bot"} Mode
@@ -11,6 +12,7 @@ import { blockedLaunch, workflowSchema } from "./dispatch.js";
  *   sessionManager: {
  *     getHeader(): {spawnedBy?: object} | undefined,
  *     getSessionId(): string,
+ *     getSessionFile?(): string | undefined,
  *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown},
  *       content?: unknown, timestamp?: string}[]>,
  *   },
@@ -21,6 +23,7 @@ import { blockedLaunch, workflowSchema } from "./dispatch.js";
  * @typedef {{role: string, customType?: string, timestamp?: number, content?: unknown}} ContextMessage
  * @typedef {{
  *   before_agent_start: PromptStart, session_start: object,
+ *   user_bash: object,
  *   context: {messages: readonly ContextMessage[]},
  *   message_end: {message: ContextMessage},
  *   tool_call: ToolCall,
@@ -62,7 +65,14 @@ export const MODE_OPTIONS = [
   { value: "omo", blurb: "planning checkpoint + orchestration" },
   { value: "standard", blurb: "plain instructions, no planning overlay" },
   { value: "bot", blurb: "delegate edits and shell to native tasks" },
+  ...RESTRICTED_MODES.map((value) => ({ value, blurb: {
+    liner: "no native tasks or hooks",
+    chat: "read/search tools only",
+    pure: "no hooks, MCP, or skills",
+    purechat: "read/search only; no hooks, MCP, or skills",
+  }[value] })),
 ];
+const modeValues = MODE_OPTIONS.map(({ value }) => value);
 
 /** @param {unknown} current */
 function modePickerItems(current) {
@@ -72,9 +82,10 @@ function modePickerItems(current) {
   }));
 }
 
-/** @param {PlanningHost} pi @param {{loadPicker?: () => Promise<{pickList?: Function}>}} [options] */
-export default function planningGuide(pi, { loadPicker = () => import("../subagent-model/model-picker.js") } = {}) {
+/** @param {PlanningHost} pi @param {{loadPicker?: () => Promise<{pickList?: Function}>, env?: Record<string, string | undefined>}} [options] */
+export default function planningGuide(pi, { loadPicker = () => import("../subagent-model/model-picker.js"), env = process.env } = {}) {
   if (pi.sessionKind === "worker" || pi.sessionContext?.task_id) return;
+  const pinnedMode = launchModeFromEnv(env);
   /** @type {Mode} */
   let mode = "omo";
   /** @type {ContextMessage | undefined} */
@@ -103,6 +114,107 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     }
   }
 
+  /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
+  function modeOperation(input, ctx) {
+    requireFields(input, ["value"]);
+    const { value } = input;
+    if (value !== undefined && (typeof value !== "string" || !modeValues.includes(value))) {
+      throw new CommandError("invalid_arguments", `Expected value to be one of: ${modeValues.join(", ")}.`);
+    }
+    return selectMode(value, ctx);
+  }
+
+  /** @param {string | undefined} value @param {SessionContext} ctx */
+  function selectMode(value, ctx) {
+    const previous = pinnedMode ?? mode;
+    if (value === undefined || value === previous) return { mode: previous, previous, changed: false };
+    if (ctx.sessionManager.getHeader()?.spawnedBy) {
+      throw new CommandError("unsupported", "Mode changes are not available in a spawned session.");
+    }
+    if (pinnedMode || !isMode(value)) {
+      const sessionFile = ctx.sessionManager.getSessionFile?.();
+      return { mode: previous, previous, changed: false, restartRequired: true, requestedMode: value,
+        ...(sessionFile ? { sessionFile } : {}) };
+    }
+    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
+    mode = value;
+    syncActiveTools(ctx);
+    return { mode: value, previous, changed: true };
+  }
+
+  /** @param {string | undefined} value @param {SessionContext} ctx */
+  function selectAndNotify(value, ctx) {
+    const result = selectMode(value, ctx);
+    if (!result.restartRequired) {
+      ctx.ui.notify(`Session mode: ${result.mode}`, "info");
+      return;
+    }
+    const { requestedMode, sessionFile } = result;
+    const prefix = `Session mode: ${result.mode} (unchanged). Restart required: `;
+    // Keep the native path verbatim in RPC, but only offer a copyable shell argument when safe to display.
+    const sessionArg = sessionFile && !sessionFile.startsWith("-") && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sessionFile)
+      ? ` --session '${sessionFile.replaceAll("'", "'\\''")}'` : "";
+    const instruction = isMode(requestedMode)
+      ? `launch normally with omo${sessionArg}, then use /mode ${requestedMode}.`
+      : `omo --session-mode ${requestedMode}${sessionArg}`;
+    ctx.ui.notify(prefix + instruction, "warning");
+  }
+
+  /** @param {SessionContext} ctx */
+  async function pickMode(ctx) {
+    const current = pinnedMode ?? mode;
+    if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+      selectAndNotify(undefined, ctx);
+      return;
+    }
+    let picker;
+    try {
+      picker = await loadPicker();
+    } catch {
+      selectAndNotify(undefined, ctx);
+      return;
+    }
+    if (typeof picker?.pickList !== "function") {
+      selectAndNotify(undefined, ctx);
+      return;
+    }
+    const choice = await picker.pickList(ctx.ui, {
+      title: "Session mode",
+      details: [pinnedMode ? "Locked at launch · changes require restart" : "This session only · restricted modes require restart"],
+      items: modePickerItems(current),
+      selected: current,
+      wrap: true,
+    });
+    selectAndNotify(choice || undefined, ctx);
+  }
+
+  pi.registerCommand("mode", {
+    description: `Show or select this session's mode: ${modeValues.join(", ")}`,
+    async handler(args, ctx) {
+      const machine = machineCommand(args, ctx, "mode", (input) => modeOperation(input, ctx));
+      if (machine !== undefined) return machine;
+      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+      const next = args.trim().toLowerCase();
+      if (!next) return pickMode(ctx);
+      if (!modeValues.includes(next)) {
+        ctx.ui.notify(`Usage: /mode [${modeValues.join(" | ")}]`, "warning");
+        return;
+      }
+      selectAndNotify(next, ctx);
+    },
+  });
+
+  if (pinnedMode) {
+    if (pinnedMode === "chat" || pinnedMode === "purechat") {
+      // The TUI's !command and the equivalent RPC request bypass the model tool registry.
+      pi.on("user_bash", () => ({ result: {
+        output: `Shell commands are disabled in ${pinnedMode} mode.`,
+        cancelled: false, truncated: false, exitCode: 1,
+      } }));
+    }
+    return;
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     liveUsage = undefined;
@@ -114,82 +226,6 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     mode = isMode(saved?.data?.mode) ? saved.data.mode : "omo";
     syncActiveTools(ctx);
   });
-
-  /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
-  function modeOperation(input, ctx) {
-    requireFields(input, ["value"]);
-    const { value } = input;
-    if (value !== undefined && !isMode(value)) {
-      throw new CommandError("invalid_arguments", "Expected value to be one of: omo, standard, bot.");
-    }
-    const previous = mode;
-    if (value === undefined || value === previous) return { mode, previous, changed: false };
-    if (ctx.sessionManager.getHeader()?.spawnedBy) {
-      throw new CommandError("unsupported", "Mode changes are not available in a spawned session.");
-    }
-    setMode(value, ctx);
-    return { mode: value, previous, changed: true };
-  }
-
-  /** @param {Mode} value @param {SessionContext} ctx */
-  function setMode(value, ctx) {
-    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
-    mode = value;
-    syncActiveTools(ctx);
-  }
-
-  /** @param {SessionContext} ctx */
-  async function pickMode(ctx) {
-    if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
-      ctx.ui.notify(`Session mode: ${mode}`, "info");
-      return;
-    }
-    let picker;
-    try {
-      picker = await loadPicker();
-    } catch {
-      ctx.ui.notify(`Session mode: ${mode}`, "info");
-      return;
-    }
-    if (typeof picker?.pickList !== "function") {
-      ctx.ui.notify(`Session mode: ${mode}`, "info");
-      return;
-    }
-    const choice = await picker.pickList(ctx.ui, {
-      title: "Session mode",
-      details: ["This session only"],
-      items: modePickerItems(mode),
-      selected: mode,
-      wrap: true,
-    });
-    if (!choice || choice === mode) {
-      ctx.ui.notify(`Session mode: ${mode}`, "info");
-      return;
-    }
-    setMode(choice, ctx);
-    ctx.ui.notify(`Session mode: ${mode}`, "info");
-  }
-
-  pi.registerCommand("mode", {
-    description: "Show or select this session's mode: standard, bot, omo",
-    async handler(args, ctx) {
-      const machine = machineCommand(args, ctx, "mode", (input) => modeOperation(input, ctx));
-      if (machine !== undefined) return machine;
-      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-      const next = args.trim().toLowerCase();
-      if (next && !isMode(next)) {
-        ctx.ui.notify("Usage: /mode [standard | bot | omo]", "warning");
-        return;
-      }
-      if (isMode(next)) {
-        if (mode !== next) setMode(next, ctx);
-        ctx.ui.notify(`Session mode: ${mode}`, "info");
-        return;
-      }
-      return pickMode(ctx);
-    },
-  });
-
 
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;

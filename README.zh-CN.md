@@ -36,7 +36,7 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 | `sidebar-density` | 压缩工具和 TODO 行，显示最多八个 **AGENTS**；从 **BACKGROUND** 看后台命令和监控。 |
 | `subagent-model` | 用 `/subagent-model` 修改原生路由，管理各原生角色/分类的 ACP 绑定及已托管的外部角色默认模型。 |
 | `auto-compact` | 用 `/auto-compact` 看上下文占用，为每个模型设置何时开始压缩。 |
-| `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot；在 OmO 模式下注入规划指引。 |
+| `planning-guide` | 用 `/mode` 即时切换 OmO、Standard 和 Bot，或查看[四种受限启动模式](docs/interfaces.md#restricted-session-modes)。 |
 | `prompts` | 用 `/prompts` 管理自建提示词并设置注入时机。 |
 | `herdr-status` | 在 Herdr 里用已安装的 `sakura-nocturne`，不改全局主题。 |
 

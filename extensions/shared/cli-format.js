@@ -214,6 +214,10 @@ export function formatReceipt(receipt) {
   switch (command) {
     case "mode":
       rows = [field("Current", result.mode), ...(result.changed ? [field("Previous", result.previous)] : [])];
+      if (result.restartRequired) {
+        rows.push(field("Requested", result.requestedMode), line("Restart required · current session unchanged"));
+        if (result.sessionFile) rows.push(field("Session file", result.sessionFile));
+      }
       break;
     case "prompts": rows = prompts(result); break;
     case "auto-compact": rows = compaction(result); break;
