@@ -80,7 +80,7 @@ export function childFor(spec, { modulePath, modelOverride, bound = false, reaso
         visible?.chunk(event.text);
         notify({ type: "external_subagent_progress", text: event.text });
       } else if (event?.type === "tool") {
-        progress(event);
+        progress(instance?.[acpInstance] === true ? event : { ...event, resultText: undefined });
       }
     };
     const turnController = new AbortController();

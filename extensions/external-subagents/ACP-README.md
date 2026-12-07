@@ -8,7 +8,7 @@ Target native: **`omo-ai` 5.1.99 only**. The staged overlay refuses any other so
 
 - An OMO **`adapterVersion: 2`** module (resident `open` contract), not a model or tool. The consumer supplies a trusted module that re-exports the factory result.
 - Wire version (`protocolVersion: 1 | 2`) is **not** the OMO adapter version. Version 1 is the wire default; version 2 is an explicit selection with a different handshake shape and lifecycle.
-- A `backend` value (`generic | agy | codex | claude`) selects only documented dialect differences (instruction delivery, steering availability). It is never a parity label.
+- A `backend` value (`generic | agy | codex | claude | qoder | codebuddy`) selects only documented dialect differences (instruction delivery, steering availability) and tags diagnostics with the real peer name. It is never a parity label. `qoder` and `codebuddy` add identity only: they take the same code paths as `generic`, and no branch is keyed on them.
 - The wrapper launches exactly the caller-supplied executable and argv. It never bundles, downloads, installs, or updates a vendor CLI or adapter package.
 - There is no pause, persisted resume, retry, effect rollback, or provider-client impersonation in this wrapper.
 
@@ -48,10 +48,15 @@ For stock Task Output compatibility, the bridge translates known ACP tool names 
 | `edit_file`, `replace_file_content` | `edit` | `edit` |
 | `run_command` | `execute` | `bash` |
 | `search_web` | `search` | `web_search` |
+| Qoder / CodeBuddy unnamed `Write` or `Edit` with matching file input keys | `edit` | `write` or `edit` |
+| CodeBuddy `Grep`, Qoder file `Search` with path and pattern | `search` | `grep` |
+| Qoder / CodeBuddy unnamed command signature | `execute` | `bash` |
 
-Live events retain the original name and send native start/update/end shapes keyed by a bridge-generated call ID. Update/end results contain only a safe summary of observed content types and counts, if present; arguments, paths, output contents, and the peer's call ID are not published. Generic MCP dispatch, task management and unknown tools do not get assigned an unrelated native name. Tool display does not register an executor, alter permissions, or enable v2 events whose foreground ownership cannot be established.
+Live events retain the original name and send native start/update/end shapes keyed by a bridge-generated call ID. Generic MCP dispatch, task management and ambiguous tools do not get assigned an unrelated native name. Incoming inputs may identify a supported signature, but raw arguments, paths and peer IDs are not published. Tool display does not register an executor, alter permissions, or enable v2 events whose foreground ownership cannot be established.
 
-**Structured transcript in stock OmO Web.** Once a `defineAcpAdapter` instance opens, the staged bridge uses Native's `SessionManager` to write a v3 child journal and Native records its local ID as `child_session_id`. The journal uses the task's native directory and ancestry and is available before the ACP prompt completes. It shows the caller prompt and resident follow-up prompts as user messages, bounded public assistant text, and tool cards for attributable ACP v1 calls. A card gets a correlated success or failure only when observed, plus the safe content-type count when the terminal event carries one. An unfinished call has no result. ACP v2 contributes attributable text, not tool cards.
+AGY, Qoder and CodeBuddy can supply terminal text blocks in structured ACP tool results. The bridge forwards a redacted preview of up to 2,048 UTF-16 units through the native result, rather than publishing `rawOutput`. Other results retain the content-type summary if available. This is a preview, not a lossless output stream or a guarantee that every vendor reports its output.
+
+**Structured transcript in stock OmO Web.** Once a `defineAcpAdapter` instance opens, the staged bridge uses Native's `SessionManager` to write a v3 child journal and Native records its local ID as `child_session_id`. The journal uses the task's native directory and ancestry and is available before the ACP prompt completes. It shows the caller prompt and resident follow-up prompts as user messages, bounded public assistant text, and tool cards for attributable ACP v1 calls. A card gets a correlated success or failure only when observed, with the result preview or a metadata summary. An unfinished call has no result. ACP v2 contributes attributable text, not tool cards.
 
 Incomplete lines are held during streaming so a token or path split across chunks is not written piecemeal. Complete lines are packed into multiple 8,192 UTF-16-unit rows as needed. A single longer line is previewed without dropping later complete lines in the batch. The existing turn and session limits still apply.
 
@@ -82,7 +87,7 @@ import { defineAcpAdapter } from "/absolute/path/to/omo-native-extensions/extens
 export const { adapterVersion, open } = defineAcpAdapter({
   command: "<executable>",
   args: ["<arg>", "<arg>"],
-  backend: "<generic|agy|codex|claude>",
+  backend: "<generic|agy|codex|claude|qoder|codebuddy>",
   protocolVersion: 1,
 });
 ```
@@ -235,6 +240,266 @@ export OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/adapters.json
 
 Rules the parser enforces: the manifest path must be absolute, `version` must be `1`, and each entry maps an `external-[a-z0-9][a-z0-9-]*` role to an absolute module path. The role must appear in both the config `agents` table and the agent list and must not be disabled. Leave tool-scope keys unset and keep `in-process` execution; an explicit `permission` block is refused before the adapter ever loads.
 
+### 4e. Ready presets for Qoder CLI and WorkBuddy / CodeBuddy Code
+`presets/` holds wrappers for the vendor CLIs, including both regions of Qoder.
+
+| Preset | Executable | Observable ACP shape (checked 2026-12-07) |
+|---|---|---|
+| `presets/qoder.mjs` | `qoder --acp` (`@qoder-ai/qodercli` 1.1.106) | v1 only (a v2 request negotiates down to 1); `agentInfo.name` = `qoder-cli`; no standard `sessionCapabilities.systemPrompt`; `_meta.qoder.promptQueueing` is vendor-specific; `session/new` needs a login (`authMethods: [qodercli-login]`) |
+| `presets/qodercn.mjs` | `qodercn --acp` (`@qodercn-ai/qoderclicn` 1.1.106) | v1; separate login; no standard `sessionCapabilities.systemPrompt`; selectable model options observed in a logged-in session |
+| `presets/codebuddy.mjs` | `codebuddy --acp` (`@tencent-ai/codebuddy-code` 2.189.0) | v1 only; no standard `sessionCapabilities.systemPrompt`; vendor keys instead (`metaPromptSupport`, `delegateToolsSupport`, `multitaskSupport`); `session/new` needs a login (`authMethods: iOA, external, internal, selfhosted`) |
+
+**WorkBuddy** is Tencent's desktop agent; the terminal agent in the same family
+is **CodeBuddy Code**, and that is the process that speaks ACP. The official
+ACP registry lists it as `codebuddy-code`, and the vendor page documents
+`codebuddy --acp` plus the Zed `agent_servers` entry.
+
+Wire them like any other adapter:
+```json
+{
+  "version": 1,
+  "roles": {
+    "external-qoder": "/absolute/path/to/omo-native-extensions/extensions/external-subagents/presets/qoder.mjs",
+    "external-qodercn": "/absolute/path/to/omo-native-extensions/extensions/external-subagents/presets/qodercn.mjs",
+    "external-codebuddy": "/absolute/path/to/omo-native-extensions/extensions/external-subagents/presets/codebuddy.mjs"
+  }
+}
+```
+
+Three limitations you must respect, because the presets cannot paper over them:
+
+1. **No standard system-prompt channel.** None of these presets' backends advertise
+   `sessionCapabilities.systemPrompt`. A role persona therefore reaches it only
+   as a labeled first turn, which the bridge allows for an **explicitly bound
+   role** (or category) at ordinary user priority. For direct external roles,
+   omit the `prompt` field from the native role definition. If it is present,
+   dispatch fails rather than dropping it. AGY can instead use its advertised
+   vendor append channel.
+2. **Their own accounts.** None uses OMO login. Each needs its CLI logged
+   in, or the applicable env key (`QODER_PERSONAL_ACCESS_TOKEN` for Qoder,
+   `QODERCN_PERSONAL_ACCESS_TOKEN` for Qoder CN; for CodeBuddy
+   `CODEBUDDY_API_KEY` plus `CODEBUDDY_INTERNET_ENVIRONMENT` = unset for
+   overseas, `internal` for China, `ioa` for iOA). A login lives under the user
+   home, which the transport does **not** inherit by default. Set
+   `OMO_ACP_PRESET_SHARE_HOME=1` to forward the home variables so the CLI finds
+   its own login; that hands the child your home filesystem view and is
+   environment hygiene, not a sandbox.
+3. **No live steering.** Qoder's `promptQueueing` and CodeBuddy's
+   `multitaskSupport` are vendor extensions, not the wrapper's accepted
+   steering channel. `send` stays unavailable; use `followUp` after a turn
+   completes.
+
+Extra overrides, all optional: `OMO_ACP_PRESET_COMMAND` and
+`OMO_ACP_PRESET_ARGS` (a JSON string array) repoint the executable, and
+`OMO_ACP_PERMISSION_POLICY` = `always-approve` (default) | `auto-approve` |
+`deny` matches the deployed trusted-wrapper convention. An ACP subagent is a
+trusted local integration with no separate review layer, so full access is the
+default; narrow it per machine when you want. The presets also
+export `createQoderPreset()` and `createCodebuddyPreset()` so a module can pass
+explicit arguments instead of relying on the environment.
+
+**Model and Thinking delegation need an authenticated, credited session — not a
+different build.** Both Qoder packages ship identical code: an `availableModels`
+fallback that returns only the current model, plus the real adapter that
+replaces it once a model catalogue loads. The fallback is what you observe when
+the CLI is not signed in, which is why an unauthenticated probe shows `model`
+with an empty `options` array and rejects every `session/set_config_option`.
+Measured 2026-12-07 on a signed-in CN session with credit:
+
+```
+configOptions ids = ["mode", "model", "reasoning_effort"]
+session/set_config_option model=dmodel            -> ok
+session/set_config_option reasoning_effort=high   -> ok
+```
+
+A real CN session therefore reports `model` with 16 choices (Auto, Fast,
+Qwen4-Max, Qwen3.8-Max/Flash, MiniMax-M4, Step-5, DeepSeek-V4-Pro/Flash,
+GLM-5.4/5.3/5.3-Flash, Kimi-K3.1-Pro/K2.8-Preview, MiniMax-M3.1-Flash,
+MiMo-V2.6-Pro) and `reasoning_effort` with high/max/none. Probing with both
+overrides returned `status: ready`, `model.match: advertised`,
+`reasoning.match: advertised`.
+
+The international build behaves the same way once signed in with quota. Its
+earlier empty catalogue was an unauthenticated account, not an implementation
+gap. Sign-in state does not carry across the two products: the CN build writes
+`~/.qoder-cn/.auth/user`, while the international build did not persist a
+comparable credential in that run.
+
+**Initial mode defaults to `yolo`.** The adapter takes `initialMode` and, when
+the backend advertises that mode, sends `session/set_mode` right after
+`session/new`; an unknown mode is skipped rather than failing the session. Since
+this layer has no approval step, starting in the bypass-permissions mode is the
+consistent default. Override with `OMO_ACP_INITIAL_MODE`.
+
+The Qoder npm wrapper needs several seconds to exit once stdin closes. Measured
+repeatedly with the shared home and with an empty home, close took **4.1–4.4 s**
+and was independent of home contents, so this is the CLI's own teardown, not a
+first-run download. The transport default of 1000 ms reaps it too early and
+reports `Unable to reap ACP process`, so both presets raise the shutdown grace
+(Qoder 20 s, CodeBuddy 5 s).
+
+**Telemetry cannot be aligned with `agy`.** The AGY example passes
+`--disable-telemetry`; neither vendor exposes an equivalent switch (`--help`
+lists none). A probe run wrote a telemetry directory under the Qoder home, so
+treat telemetry as on unless you isolate the home.
+
+**`/acp-health` cannot see the persona path.** `health-data.js` calls `probe({
+cwd, verify })` without `instructions` and without
+`allowFirstTurnInstructionPrefix`. For any backend with no standard system
+channel (AGY included, and both presets), a `ready` health result therefore
+proves only that a session could be established. It does not prove that a real
+dispatch carrying a role persona would be accepted.
+
+That tuning is evidence-based, not a claim that the vendor binaries were
+exercised end to end:
+`presets/presets.test.mjs` proves argv/env shaping, the shutdown grace, the
+auth classification, and instruction delivery against deterministic fixtures
+only. No logged-in Qoder or CodeBuddy turn is part of the default test run.
+
+## 4f. The layer-wide MCP and skills contract
+
+Every backend admitted to this layer must satisfy one contract, not its own private
+arrangement. `acp/contract.js` is the single place that defines and checks it.
+
+**Why two different halves.** ACP has no field for skills. In both the v1 and v2
+schemas, `session/new` takes a working directory and an `mcpServers` array; the
+word "skill" does not appear in the schema at all. Skills are discovered by the
+agent from disk. So:
+
+| Half | Who owns it | What the layer can actually do |
+|---|---|---|
+| **MCP** | Protocol | Send the operator's servers on `session/new`. This is real, today, and previously hard-coded to `[]`. |
+| **Skills** | Agent discovery | Bind `cwd` (project skills) and home (global skills), then report reach. The layer cannot inject a catalogue and must not claim one loaded. |
+
+**The contract (`ACP_LAYER_CONTRACT.requires`).**
+
+1. `protocol-version-negotiated` — the peer answers the wire version the layer requested.
+2. `mcp-servers-forwarded-or-refused` — the layer sends the operator's MCP servers,
+   or names the ones it refused. It never invents a server and never silently drops one.
+3. `skills-discovery-bound-and-reported` — project skills are addressable through the
+   bound `cwd`, global skills only when home is forwarded, and the result says
+   `bound-unverified` rather than claiming the agent loaded them.
+
+**What is code, and what is only a declaration.** Be precise here, because the
+difference is the whole point of the contract:
+
+- **Code-enforced:** MCP normalization and validation (`normalizeMcpServers`), the
+  `session/new` payload, the refusal list, the cap at 64 servers, and the reach
+  labels. `contractSatisfied()` is `false` while any reach is `unknown`.
+- **Declaration only:** that a vendor agent actually reads `.omo/skills` or
+  `~/.omo/agent/skills`, or honors a skill's `allowed-tools`. That is observed
+  behaviour of the agent, not something a client can enforce. A backend that does
+  not discover those directories fails the contract as a *delivered capability*
+  and stays that vendor's private integration. The layer refuses it; it does not
+  paper over it.
+
+**Using it.** Pass the operator's MCP config and what is visible on disk:
+
+```js
+import { createQoderPreset } from ".../presets/qoder.mjs";
+
+const adapter = createQoderPreset({
+  mcpSource: await readJson("~/.omo/agent/mcp.json"),
+  skills: { globalSkillsVisible: true, projectSkillsVisible: true },
+});
+const audit = adapter.audit({ cwd: projectRoot, homeShared: process.env.OMO_ACP_PRESET_SHARE_HOME === "1" });
+```
+
+`audit` returns counts and names only. It never contains a command line, URL,
+header value, env value or token, so it is safe to surface in `/acp-health` output
+and logs:
+
+```json
+{
+  "contractVersion": 1,
+  "workspace": { "cwd": "/work/project", "projectSkills": "bound-unverified" },
+  "home": { "shared": true, "globalSkills": "bound-unverified" },
+  "mcp": { "forwarded": 2, "names": ["codegraph", "officecli"], "refused": [], "truncated": false }
+}
+```
+
+**Security.** `~/.omo/agent/mcp.json` holds API keys and headers. The layer forwards
+only what the operator passes in, by explicit call. It never reads that file on its
+own, never inherits it from the host, and the audit never echoes a value. Untrusted
+or driver-shaped entries (`type: "websocket"`, a numeric `url`) are refused by name
+instead of being forwarded or crashing the session.
+
+**A peer that ignores all of this is not an ACP-compatible backend for this layer.**
+It may still be reached through its own private integration, but it does not get the
+`acp/` treatment, the contract audit, or a claim of skills/MCP support.
+
+### 4f-bis. Qoder CLI CN: the build that actually exposes models
+
+Qoder ships two independent products with separate accounts, packages and
+commands. They share the same private MCP dialect but not the same ACP surface:
+
+| | `qoder` (international) | `qodercn` (CN) |
+|---|---|---|
+| Package | `@qoder-ai/qodercli` | `@qodercn-ai/qoderclicn` |
+| Token env | `QODER_PERSONAL_ACCESS_TOKEN` | `QODERCN_PERSONAL_ACCESS_TOKEN` |
+| Config dir | `~/.qoder` | `~/.qoder-cn` |
+| `model` config option | **empty `options`** (placeholder) | **16 real models** |
+| Model delegation | cannot work | **works** — `match: advertised` |
+| Login persistence | not written to disk | `~/.qoder-cn/.auth/user` |
+
+Measured 2026-12-07 on the CN build: `session/new` advertises Auto, Fast,
+Qwen4-Max, Qwen3.8-Max/Flash, MiniMax-M4, Step-5, DeepSeek-V4-Pro/Flash,
+GLM-5.4/5.3/5.3-Flash, Kimi-K3.1-Pro/K2.8-Flash, MiniMax-M3.1-Flash and
+MiMo-V2.6-Pro. Probing with `modelOverride` selected each one and reported
+`status: ready`, `match: advertised`. So `presets/qodercn.mjs` is the one preset
+that declares `supportsModelOverride: true`.
+
+`--acp` works on the CN build even though `qodercn --help` never lists the flag.
+Its portable `mcpServers` shape is rejected `-32602` exactly like the
+international build, so it reuses `mcpDialect: "qoder"`.
+
+### 4g. Private MCP dialects (opt-in, not ACP)
+
+Qoder and CodeBuddy both **reject the portable `mcpServers` shape**. Verified
+2026-12-07 by reading the peer's own JSON-RPC error:
+
+| Peer | Rejects | Demands instead |
+|---|---|---|
+| Qoder | `{name, command, args}` | `type: "acp"` (not `stdio`), `url`, array `headers`, array `env`, `id` |
+| CodeBuddy | same | same, but `serverId` instead of `id` |
+
+Because `type: "stdio"` is not accepted, neither can carry a stdio MCP server
+in the standard way. That is a deviation in their implementations, not in this
+layer, and it is why the audit still reports them as non-standard for MCP.
+
+To make them usable anyway, pass `mcpDialect` explicitly. It rewrites the wire
+shape only; the audit keeps telling the truth about the standard.
+
+```js
+const adapter = createQoderPreset({ mcpSource, mcpDialect: "qoder" }); // or "codebuddy"
+```
+
+`toDialectServers()` converts `{name, command, args, env|headers}` into the
+vendor spelling. The presets already set the right dialect for their backend.
+Measured result: a real Qoder session with the six operator MCP servers from
+`~/.omo/agent/mcp.json` reached `status: ready`, model `auto`, all six accepted.
+CodeBuddy accepted the shape but returned `{category: "auth"}` because it was
+not logged in, so its MCP path is shape-verified, not fully verified.
+
+**CodeBuddy is fully usable once signed in.** Measured 2026-12-07 after a
+China-site login: `status: ready`, 18 selectable models (hy4std, hy4flash,
+minimax-m4, deepseek-v4.1-flash, glm-5.4/5.3/5.3-flash/5.2, kimi-k3.1-pro,
+deepseek-v4-pro, step-5, mimo-v2.6-pro, space-bunny and others), and a
+`reasoning_effort` option with low/high/max/enabled. Probing with `modelOverride`
+selected each target and reported `match: advertised`; the same holds for
+`reasoningOverride: "high"`. Like Qoder, the model list only appears for a
+signed-in account, so an unauthenticated probe shows the auth gate instead.
+
+**WorkBuddy is not a second backend.** Tencent ships two separate products:
+CodeBuddy Code is the terminal coding agent (`codebuddy --acp`) and WorkBuddy is
+an office-agent product with desktop/small-program/mobile surfaces and no CLI of
+its own. Only CodeBuddy Code has an ACP entry point, so this layer registers one
+`external-codebuddy` role rather than a WorkBuddy role.
+
+**This is a vendor extension, not ACP.** A backend that needs it does not earn
+the standard-compatibility claim; it earns "works through a documented private
+dialect". Keep that distinction when reporting what a backend supports.
+
 ## 5. Wire v1/v2 versus OMO adapter 2
 
 | Concern | ACP wire v1 | ACP wire v2 | OMO `adapterVersion: 2` in this repo |
@@ -255,7 +520,7 @@ In [v2](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle), an omitte
 
 For unnamed tools, an allowlisted title prefix can supply a generic `name` and `title`: `read` / `Reading`, `write` / `Writing`, `edit` / `Editing`, `search` / `Searching`, `run` / `Running`, or `fetch` / `Fetching`. The rest of the peer's title is discarded. These are action labels, not tool identifiers advertised by the peer. A safe reported name takes precedence, and a conflicting specific ACP `kind` suppresses the generic label. The adapter never infers or rewrites `kind`.
 
-`status` is one of `pending`, `in_progress`, `completed`, or `failed` when reported. Sparse updates carry forward previously observed fields. The first terminal status is final; a later statusless or same-status update may fill a missing summary, but cannot replace it. The optional summary reports recognized ACP content types and counts from at most the first 64 items, never their payloads. Duplicate projections are suppressed, with at most 256 tool events per prompt. No raw input, output, paths, or arguments are forwarded. Setup, other sessions, cancelled or completed turns, and v2 produce no tool events.
+`status` is one of `pending`, `in_progress`, `completed`, or `failed` when reported. Sparse updates carry forward previously observed fields. The first terminal status is final; a later statusless or same-status update may fill a missing summary, but cannot replace it. The summary counts recognized content types from at most the first 64 items. For the supported vendor profiles, a terminal event may also carry `resultText`, the redacted structured text preview described above. Duplicate projections are suppressed, with at most 256 tool events per prompt. No peer `rawInput`, `rawOutput`, paths, or arguments are copied. Setup, other sessions, cancelled or completed turns, and v2 produce no tool events.
 
 ## 6. Permissions, cancellation, uncertainty, and no impersonation
 
@@ -495,7 +760,7 @@ Classified ACP task failures reach the parent as one stored, sanitized message �
 [ACP_AUTH_REQUIRED] backend=agy stage=session: Check authentication for the external backend agy: this backend requires its own provider credentials and OMO login does not apply.
 ```
 
-Shape: `[CODE] backend=<generic|agy|codex|claude> stage=<initialize|session|options|prompt|verify|cleanup|steering>: <fixed safe detail>`. Detail is capped at 500 characters and never contains peer text, stderr, config values, paths, or partial output.
+Shape: `[CODE] backend=<generic|agy|codex|claude|qoder|codebuddy> stage=<initialize|session|options|prompt|verify|cleanup|steering>: <fixed safe detail>`. An unlisted value still falls back to `generic`, so a typo degrades the label, never the behavior. Detail is capped at 500 characters and never contains peer text, stderr, config values, paths, or partial output.
 
 ### 12a. Diagnose without spending a turn
 

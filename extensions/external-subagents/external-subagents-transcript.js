@@ -24,6 +24,11 @@ function safeText(text) {
     .replace(inlinePath, hidden);
 }
 
+export function toolResultPreview(text) {
+  if (typeof text !== "string" || text.length > MAX_TEXT_ROW) return;
+  return safeText(text).slice(0, 2048).trim() || undefined;
+}
+
 // This owns the display projection, not the conversation, adapter, or task record.
 export async function openTranscript(openJournal, prompt, isActive) {
   let journal;
@@ -99,6 +104,14 @@ export async function openTranscript(openJournal, prompt, isActive) {
     turn(userPrompt) {
       if (typeof userPrompt === "string") text("user", boundedPrefix(userPrompt, MAX_TURN_TEXT));
       const calls = new Map();
+      function recordCall(id, name) {
+        if (callsRecorded >= MAX_CALLS || !append({ role: "assistant", content: [{ type: "toolCall", id, name }] })) {
+          calls.delete(id);
+          return;
+        }
+        calls.set(id, name);
+        callsRecorded++;
+      }
       let streamed = "";
       let position = 0;
       let overflow = false;
@@ -131,6 +144,7 @@ export async function openTranscript(openJournal, prompt, isActive) {
           }
         },
         finish(final) {
+          for (const [id, name] of calls) if (name === null) recordCall(id, "acp-tool");
           if (overflow) return;
           // ACP v2 may assemble separate messages differently in its final
           // response. Never append a second copy of already-persisted text.
@@ -141,19 +155,25 @@ export async function openTranscript(openJournal, prompt, isActive) {
           }
         },
         tool(event) {
-          const { type, toolCallId: id, toolName, status, summary } = event;
-          if (type === "tool_execution_start" && callsRecorded < MAX_CALLS) {
-            if (append({ role: "assistant", content: [{ type: "toolCall", id, name: toolName }] })) {
-              calls.set(id, toolName);
-              callsRecorded++;
-            }
-          } else if (type === "tool_execution_end" && calls.has(id)) {
+          const { type, toolCallId: id, toolName, status, summary, result } = event;
+          if (type === "tool_execution_start") {
+            // Live progress can rename a placeholder in place, but journal
+            // rows are append-only. Wait for identity or the call's end.
+            if (toolName === "acp-tool") calls.set(id, null);
+            else recordCall(id, toolName);
+            return;
+          }
+          if (calls.get(id) === null && (toolName !== "acp-tool" || type === "tool_execution_end")) {
+            recordCall(id, toolName);
+          }
+          if (type === "tool_execution_end" && calls.has(id)) {
             const name = calls.get(id);
             calls.delete(id);
             const isError = status === "failed";
             const label = isError ? "Failed" : "Completed";
-            append({ role: "toolResult", toolCallId: id, toolName: name, isError,
-              content: [{ type: "text", text: summary === undefined ? label : `${label} · ${summary}` }] });
+            const content = result?.details?.resultPreview === true ? result.content
+              : [{ type: "text", text: summary === undefined ? label : `${label} · ${summary}` }];
+            append({ role: "toolResult", toolCallId: id, toolName: name, isError, content });
           }
         },
       };

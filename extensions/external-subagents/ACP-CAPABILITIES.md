@@ -36,6 +36,38 @@ How to read each row: **portable** = ACP v1/v2 spec contract; **extension** = ve
 | `session/new` without credentials | Portable allocation, not execution proof. | Same. | agy **P**: `session/new {cwd, mcpServers:[]}` succeeds with `{sessionId, models, modes, configOptions, _meta}`; **M** confirms unauthenticated `session/new` on a second clean HOME. codex-acp **P**: v1+v2 `session/new` both fail `-32000 Authentication required`. claude **P**: v1+v2 `session/new` succeed but emit `unauthenticated` / `Not logged in` status. | A successful `session/new` never proves model invocation, entitlement, or billing. Do not gate deployment on handshake alone (agy **P/I**, claude **P**). |
 | `session/load` vs `session/resume` | [v1 session-setup](https://agentclientprotocol.com/protocol/session-setup): `load` replays history, `resume` does not; `close` is not an undo (**S** agy). | [v2 session-setup](https://agentclientprotocol.com/protocol/v2/session-setup) uses `session/resume` with optional `replayFrom`/`replay_complete`; codex router folds v1 load into v2 resume (**D/S** codex). | agy **P**: same-process close→resume→load→close on an **empty** session all succeed, preserving one changed `thought_level`; **M**: same empty-ID resume/load succeed in a new process sharing isolated HOME. claude **I/V**: v1 advertises `loadSession`/resume; v2 replay exists. codex **D/S**: `session/load` (v1) / resume (v2), `thread/resume` reopens for subsequent turns. | Empty-conversation reopen ≠ live-operation recovery, owner/lease fencing, exactly-once delivery, or active reattachment (**I** agy, **D/S** codex). Never auto-replay an uncertain prompt. See §6. |
 
+## 1b. Qoder CLI and WorkBuddy / CodeBuddy Code (added 2026-12-07)
+
+Both are first-party ACP servers, unlike the Codex and Claude adapters above.
+
+| Backend | What it is | Version pin and launch |
+|---|---|---|
+| qoder | First-party ACP server inside Qoder CLI. Vendor page [docs.qoder.com/cli/acp](https://docs.qoder.com/cli/acp) states it implements ACP; registry id `qoder` (**D**). | **P/D**: `@qoder-ai/qodercli@1.1.106`, `qoder --acp`, Linux x64, clean-HOME probe: v1 `initialize` → `agentInfo {name:"qoder-cli",version:"1.1.106"}`; a v2 request negotiated **down to 1**; `session/new` → `-32000` with `authMethods:[qodercli-login]`. |
+| codebuddy | First-party ACP server inside CodeBuddy Code, the terminal agent of the Tencent WorkBuddy family. Vendor page [WorkBuddy Enterprise ACP](https://cloud.tencent.com/document/product/1831/137021) states "CodeBuddy Code 原生支持 ACP"; registry id `codebuddy-code` (**D**). | **P/D**: `@tencent-ai/codebuddy-code@2.189.0`, `codebuddy --acp`, clean-HOME probe: v1 `initialize` succeeds; v2 request negotiates **down to 1**; `session/new` → `-32000` with `authMethods:[iOA, external, internal, selfhosted]`. |
+
+### Capability gaps that matter for this wrapper
+
+| Capability | qoder (P) | codebuddy (P) | Wrapper consequence |
+|---|---|---|---|
+| Standard `sessionCapabilities.systemPrompt` | absent | absent | A role persona can only be a labeled first turn; allowed for an explicitly bound role, refused on a direct route. |
+| Instruction extension | `_meta.qoder` present; `promptQueueing: true` | `metaPromptSupport: true` (vendor key) | Neither is the wrapper's accepted append channel. Do not treat them as `systemPrompt`. |
+| Steering channel the wrapper accepts | absent (`sessionCapabilities` has close/delete/fork/list/resume, not steering) | absent (`multitaskSupport: true` is vendor-side) | `send` stays unavailable; continuation is `followUp` after a turn completes. |
+| Prompt content capabilities | `promptCapabilities: {image, embeddedContext}` | same | Portable; no extra work. |
+| MCP | `mcpCapabilities: {http, sse}` | same | Caller still passes `mcpServers`; the wrapper does not inject host MCP. |
+| Model delegation | needs a signed-in, credited session | same code; unauthenticated probe shows one placeholder model | `supportsModelOverride` is only truthful once the session really advertises choices. |
+| Thinking / reasoning effort | same condition | same | `reasoning_effort` (high/max/none) appears with model choices when authenticated. |
+| Standard `mcpServers` shape | **refused** (`-32602`: `type` must be http/sse/acp, needs `url`, `headers[]`, `env[]`, `id`) | **refused** (same, `serverId`) | Neither accepts a portable stdio server. Use `mcpDialect` (see ACP-README §4g); the audit still reports non-standard. |
+| Private dialect accepted | `{id, name, type:"acp", url:"", headers:[], env:[], command, args}` → session created | `{serverId, ...}` → reached `{category:"auth"}` unauthenticated | Verified shapes only; Qoder real session reached `ready` with six servers, CodeBuddy not logged in. |
+| Tool proxying | not documented | vendor doc: proxies `fs.readTextFile`/`fs.writeTextFile` and `terminal` when the client advertises them | The wrapper answers permission requests by policy (default `deny`); client-side proxying is not enabled by default. |
+| Session close on shutdown | `sessionCapabilities.close` advertised | not advertised in the probed build | v1 close is not v2 `dispose`; the wrapper still reaps the owned process. |
+| Shutdown latency | npm wrapper took ~7.5 s to exit in probe; default 1000 ms reap grace fails | exits within the default grace | Presets raise `shutdownTimeoutMs` (Qoder 20 s, CodeBuddy 5 s). |
+
+**Evidence labels** are as in §0: **P** isolated clean-HOME probe (no credentials, no prompt), **D** vendor/protocol docs, **I** inference. No logged-in turn, tool call, cancellation of real work, or steering was verified for either backend. A successful `session/new` under a login would still prove allocation only.
+
+### Presets
+
+`presets/qoder.mjs` and `presets/codebuddy.mjs` encode exactly the above: `backend: "qoder"` / `"codebuddy"` (identity only; same code paths as `generic`, but diagnostics name the real peer), `protocolVersion: 1`, the documented argv, the shutdown grace, and an env overlay that forwards vendor keys but **not** home unless `OMO_ACP_PRESET_SHARE_HOME=1`. `presets/presets.test.mjs` proves the shaping against deterministic fixtures, not the vendor binaries.
+
 ## 2. Submission, streaming, final outcome
 
 | Native need (`waitForOutcome`, nonempty final text; event alone never completes — native **S/R**) | agy | codex-acp | claude-agent-acp | Wrapper rule |

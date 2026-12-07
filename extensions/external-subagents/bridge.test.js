@@ -553,6 +553,10 @@ test("ACP wire actions use stock event names without losing original identity", 
         tool("tool_call", "peer-edit", { name: "edit_file", kind: "edit", status: "in_progress" });
         tool("tool_call_update", "peer-edit", { status: "in_progress", content: [{ type: "diff", path: "/private/file" }] });
         tool("tool_call_update", "peer-edit", { status: "completed", rawInput: { path: "/private/file" }, rawOutput: "private" });
+        tool("tool_call", "peer-unnamed-read", { title: "Read /private/vendor-file", kind: "read", status: "pending",
+          locations: [{ path: "/private/vendor-file" }], rawInput: { file_path: "/private/vendor-file" } });
+        tool("tool_call_update", "peer-unnamed-read", { status: "completed" });
+        tool("tool_call", "peer-ambiguous-read", { title: "Read /private/vendor-file", kind: "other", status: "completed" });
         for (const [name, kind] of [["view_file", "read"], ["write_to_file", "edit"], ["replace_file_content", "edit"],
           ["search_web", "search"], ["search_web", "read"], ["call_mcp_tool", "execute"], ["manage_task", "other"]]) {
           tool("tool_call", "peer-extra-" + name + "-" + kind, { name, kind, status: "completed" });
@@ -582,6 +586,10 @@ test("ACP wire actions use stock event names without losing original identity", 
     ["tool_execution_start", "edit", "edit_file", "in_progress", undefined],
     ["tool_execution_update", "edit", "edit_file", "in_progress", undefined],
     ["tool_execution_end", "edit", "edit_file", "completed", false],
+    ["tool_execution_start", "read", undefined, "pending", undefined],
+    ["tool_execution_end", "read", undefined, "completed", false],
+    ["tool_execution_start", "acp-tool", undefined, "completed", undefined],
+    ["tool_execution_end", "acp-tool", undefined, "completed", false],
     ...[["read", "view_file"], ["write", "write_to_file"], ["edit", "replace_file_content"], ["web_search", "search_web"],
       ["search_web", undefined], ["call_mcp_tool", undefined], ["manage_task", undefined]].flatMap(([name, original]) => [
       ["tool_execution_start", name, original, "completed", undefined],
@@ -590,7 +598,7 @@ test("ACP wire actions use stock event names without losing original identity", 
   ]);
   const ids = events.map(({ toolCallId }) => toolCallId);
   expect(ids.every((id) => /^tool-[a-f\d]{24}-[1-9]\d*$/u.test(id))).toBe(true);
-  expect(new Set(ids).size).toBe(14);
+  expect(new Set(ids).size).toBe(16);
   expect(ids.slice(0, 3)).toEqual(Array(3).fill(ids[0]));
   expect(ids.slice(3, 5)).toEqual(Array(2).fill(ids[3]));
   expect(ids.slice(5, 7)).toEqual(Array(2).fill(ids[5]));
@@ -598,6 +606,8 @@ test("ACP wire actions use stock event names without losing original identity", 
   expect(ids.slice(9, 11)).toEqual(Array(2).fill(ids[9]));
   expect(ids.slice(11, 13)).toEqual(Array(2).fill(ids[11]));
   expect(ids.slice(13, 16)).toEqual(Array(3).fill(ids[13]));
+  expect(ids.slice(16, 18)).toEqual(Array(2).fill(ids[16]));
+  expect(ids.slice(18, 20)).toEqual(Array(2).fill(ids[18]));
   expect(events[14].partialResult?.content).toEqual([{ type: "text", text: "1 diff" }]);
   expect(events[15].result?.content).toEqual([{ type: "text", text: "1 diff" }]);
   expect(events[15].result?.details).toMatchObject({ source: "acp", originalToolName: "edit_file", status: "completed" });

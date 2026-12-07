@@ -1,8 +1,12 @@
+import { toolResultPreview } from "./external-subagents-transcript.js";
+
 const projectedToolId = /^tool-[a-f\d]{24}-[1-9]\d{0,2}$/u;
 const toolNamePattern = /^[A-Za-z][A-Za-z\d._-]{0,63}$/u;
 const toolSecret = /(?:^|[._-])(?:(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|[pr]k_(?:live|test)_)[A-Za-z\d_-]{8,}|(?:bearer|token|secret|api[-_]?key)[-_][A-Za-z\d_-]{12,}|(?:AKIA|ASIA)[A-Z\d]{16}|AIza[A-Za-z\d_-]{20,}|eyJ[A-Za-z\d_-]+\.[A-Za-z\d_-]+\.[A-Za-z\d_-]+)/iu;
 const toolKinds = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"]);
 const toolActions = new Map([["read", "Reading"], ["write", "Writing"], ["edit", "Editing"], ["search", "Searching"], ["run", "Running"], ["fetch", "Fetching"]]);
+const stockKinds = new Map([["read", "read"], ["write", "edit"], ["edit", "edit"], ["bash", "execute"],
+  ["grep", "search"], ["find", "search"], ["glob", "search"], ["ls", "read"], ["web_search", "search"]]);
 const terminalToolStatus = new Set(["completed", "failed"]);
 const toolStatuses = new Set(["pending", "in_progress", ...terminalToolStatus]);
 const maxTurnToolEvents = 256;
@@ -42,6 +46,7 @@ function stockToolName(name, kind) {
   }
   if (name === "run_command" && kind === "execute") return "bash";
   if (name === "search_web" && kind === "search") return "web_search";
+  if (stockKinds.has(name) && stockKinds.get(name) !== kind) return "acp-tool";
   return name;
 }
 
@@ -50,7 +55,7 @@ export function toolProgress(notify) {
   let count = 0;
   return (event) => {
     if (count >= maxTurnToolEvents) return;
-    const { toolCallId: id, name, kind, title, summary } = event;
+    const { toolCallId: id, name, kind, title, summary, resultText } = event;
     const previous = tools.get(id);
     // A metadata-only update after an end would reopen the stock live tool row.
     if (terminalToolStatus.has(previous?.status)) return;
@@ -66,10 +71,12 @@ export function toolProgress(notify) {
     const envelope = { toolCallId, toolName, ...details, externalTool: true,
       ...(toolName === externalToolName ? {} : { externalToolName }) };
     if (!previous) notify({ type: "tool_execution_start", ...envelope, args: {} });
-    // These are metadata-only receipts, never the remote arguments or output.
+    // Only sanitized, bounded text from a terminal structured result may
+    // replace the metadata summary. Never forward remote arguments.
+    const preview = terminalToolStatus.has(status) ? toolResultPreview(resultText) : undefined;
     const result = () => ({
-      content: tool.summary === undefined ? [] : [{ type: "text", text: tool.summary }],
-      details: { source: "acp", originalToolName: externalToolName, status },
+      content: (preview ?? tool.summary) === undefined ? [] : [{ type: "text", text: preview ?? tool.summary }],
+      details: { source: "acp", originalToolName: externalToolName, status, ...(preview ? { resultPreview: true } : {}) },
     });
     if (terminalToolStatus.has(status)) {
       notify({ type: "tool_execution_end", ...envelope, result: result(), isError: status === "failed" });

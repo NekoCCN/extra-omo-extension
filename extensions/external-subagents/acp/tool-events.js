@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { toolResultPreview } from "../external-subagents-transcript.js";
 
 const MAX_TOOL_EVENTS = 256;
 const MAX_CONTENT_ITEMS = 64;
@@ -16,6 +17,8 @@ const ACTION_LABELS = new Map([
   ["Fetching", { name: "fetch", title: "Fetching", kind: "fetch" }],
 ]);
 const TERMINAL_STATUSES = new Set(["completed", "failed"]);
+const observedResultBackends = new Set(["agy", "qoder", "qodercn", "codebuddy"]);
+const vendorFileTools = new Set(["qoder", "qodercn", "codebuddy"]);
 const STATUSES = new Set(["pending", "in_progress", ...TERMINAL_STATUSES]);
 const CONTENT_LABELS = new Map([
   ["text", ["text block", "text blocks"]],
@@ -76,14 +79,29 @@ function agreesWithKind(action, kind) {
   return kind === undefined || kind === "other" || kind === action.kind;
 }
 
-function titleAction(title, kind) {
-  if (typeof title !== "string") return undefined;
+function titleAction({ title, rawInput }, kind, backend) {
+  const hasText = (key) => typeof rawInput?.[key] === "string";
+  if (vendorFileTools.has(backend)) {
+    const path = hasText("file_path");
+    const begins = (prefix) => typeof title === "string" && new RegExp(`^${prefix}(?=$|[ \\t:(])`, "u").test(title);
+    if (kind === "edit" && path && hasText("content") && begins("Write")) return ACTION_LABELS.get("Writing");
+    if (kind === "edit" && path && hasText("old_string") && hasText("new_string") && begins("Edit")) return ACTION_LABELS.get("Editing");
+    if (kind === "search" && hasText("path") && hasText("pattern") &&
+        (begins("[Gg]rep") || (backend !== "codebuddy" && begins("Search")))) {
+      return { name: "grep", title: "grep", kind };
+    }
+    if (kind === "execute" && hasText("command")) return { name: "bash", title: "bash", kind };
+  }
+  if (typeof title !== "string") return;
+  // Qoder and CodeBuddy omit the name on file reads and send `Read …` plus
+  // kind=read. CodeBuddy also uses that prefix on kind=other setup events.
+  if (kind === "read" && /^Read(?=$|[ \t:(])/u.test(title)) return ACTION_LABELS.get("Reading");
   const prefix = /^[A-Za-z]{1,9}(?=$|[ \t:])/u.exec(title)?.[0];
   const action = ACTION_LABELS.get(prefix);
   if (action && agreesWithKind(action, kind)) return action;
 }
 
-export function createToolProjection() {
+export function createToolProjection(backend) {
   const tools = new Map();
   const turnId = randomBytes(12).toString("hex");
   let emitted = 0;
@@ -110,7 +128,7 @@ export function createToolProjection() {
         delete next.title;
       }
       if (name !== undefined) next.name = name;
-      if (next.name === undefined && update.name == null) action = titleAction(update.title, next.kind);
+      if (next.name === undefined && update.name == null) action = titleAction(update, next.kind, backend);
       if (action) {
         // Only the fixed action label is public; the title suffix may be
         // a path, command, or other private peer data.
@@ -123,6 +141,15 @@ export function createToolProjection() {
     }
     const summary = summarize(update.content);
     if (summary !== undefined) next.summary = summary;
+    if (!TERMINAL_STATUSES.has(previous?.status) && TERMINAL_STATUSES.has(next.status) && observedResultBackends.has(backend)) {
+      const blocks = Array.isArray(update.content) ? update.content.slice(0, MAX_CONTENT_ITEMS) : [];
+      const text = blocks.filter(block => block?.type === "content" && block.content?.type === "text")
+        .map(block => block.content.text);
+      if (text.length && text.every(part => typeof part === "string" && part.length <= 8192)) {
+        const preview = toolResultPreview(text.join("\n\n"));
+        if (preview) next.resultText = preview;
+      }
+    }
     const keys = Object.keys(next);
     if (previous && keys.length === Object.keys(previous).length && keys.every((key) => next[key] === previous[key])) return;
     tools.set(peerId, { event: next, action });

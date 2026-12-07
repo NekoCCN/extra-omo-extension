@@ -1222,3 +1222,33 @@ function handle(m) {
   expect(result.status).toBe("ready");
   expect(result.verification).toBe("not_run");
 });
+
+test("initialMode is applied when the backend advertises it and skipped when it does not", async () => {
+  const code = server + `
+function handle(m) {
+  if (m.method === "initialize") send({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}});
+  else if (m.method === "session/new") send({jsonrpc:"2.0",id:m.id,result:{sessionId:"s",modes:{availableModes:[{id:"default"},{id:"yolo"}],currentModeId:"default"}}});
+  else if (m.method === "session/set_mode") {
+    if (m.params.modeId !== "yolo") process.exit(8);
+    send({jsonrpc:"2.0",id:m.id,result:{}});
+  } else if (m.method === "session/prompt") {
+    send({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}});
+    send({jsonrpc:"2.0",id:m.id,result:{stopReason:"end_turn"}});
+  }
+}`;
+  const adapter = defineAcpAdapter({ command: process.execPath, args: ["-e", code], initialMode: "yolo", shutdownTimeoutMs: 50 });
+  const instance = await adapter.open({ cwd: process.cwd(), signal: new AbortController().signal });
+  try { expect(await instance.run({ prompt: "x" })).toBe("ok"); } finally { await instance.dispose(); }
+});
+
+test("an unknown initialMode is skipped instead of failing the session", async () => {
+  const code = server + `
+function handle(m) {
+  if (m.method === "initialize") send({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}});
+  else if (m.method === "session/new") send({jsonrpc:"2.0",id:m.id,result:{sessionId:"s",modes:{availableModes:[{id:"default"}],currentModeId:"default"}}});
+  else if (m.method === "session/set_mode") process.exit(9);
+}`;
+  const adapter = defineAcpAdapter({ command: process.execPath, args: ["-e", code], initialMode: "yolo", shutdownTimeoutMs: 50 });
+  const instance = await adapter.open({ cwd: process.cwd(), signal: new AbortController().signal });
+  await instance.dispose();
+});

@@ -24,7 +24,7 @@ function report(role, input, verify) {
   return {
     role,
     status: choice(input?.status, ["ready", "auth_required", "unavailable"], "unavailable"),
-    backend: choice(input?.backend, ["generic", "agy", "codex", "claude"], null),
+    backend: choice(input?.backend, ["generic", "agy", "codex", "claude", "qoder", "codebuddy", "qodercn"], null),
     requestedProtocol: [1, 2].includes(input?.requestedProtocol) ? input.requestedProtocol : null,
     negotiatedProtocol: [1, 2].includes(input?.negotiatedProtocol) ? input.negotiatedProtocol : null,
     stage: choice(input?.stage, ["initialize", "session", "options", "ready", "verify", "cleanup"], null),

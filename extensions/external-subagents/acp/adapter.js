@@ -26,6 +26,7 @@ import { randomBytes } from "node:crypto";
 import { openStdio, duration, transportError, DEFAULT_REQUEST_TIMEOUT } from "./stdio.js";
 import { ACP_ATTRIBUTION_UNSUPPORTED, ACP_AUTH_REQUIRED, ACP_OPTION_REJECTED, ACP_PERMISSION_DENIED, ACP_REQUEST_TIMEOUT, ACP_TRANSPORT_LOST, ACP_VERIFICATION_REQUIRED, acpError, classifyAcpError, withCleanupUncertainty, withRemoteCleanupUncertainty } from "./errors.js";
 import { createToolProjection } from "./tool-events.js";
+import { auditBackend, normalizeMcpServers, toDialectServers } from "./contract.js";
 
 const DEFAULT_VERIFY_TURN_TIMEOUT = 300000;
 const MAX_TEXT = 1024 * 1024;
@@ -129,9 +130,13 @@ function allowedPermissionOption(options, preferAlways) {
 const agyVerificationBanner = "Verification Required";
 const agyBannerText = (text) => text.trim().replace(/^⚠\uFE0F?/u, "").trimStart();
 
-export function defineAcpAdapter({ command, args = [], backend = "generic", protocolVersion = 1, options = {}, env = {}, steering = false, allowModelOverride = false, allowReasoningOverride = false, permissionPolicy = "deny", requestTimeoutMs, turnTimeoutMs, shutdownTimeoutMs }) {
-  if (!["generic", "agy", "codex", "claude"].includes(backend)) throw new TypeError("Unsupported ACP backend");
-  if (protocolVersion !== 1 && protocolVersion !== 2) throw new TypeError("Unsupported ACP protocol version");
+export function defineAcpAdapter({ command, args = [], backend = "generic", protocolVersion = 1, options = {}, env = {}, steering = false, allowModelOverride = false, allowReasoningOverride = false, permissionPolicy = "deny", mcpSource, mcpDialect, initialMode, skills, requestTimeoutMs, turnTimeoutMs, shutdownTimeoutMs }) {
+  if (!["generic", "agy", "codex", "claude", "qoder", "codebuddy", "qodercn"].includes(backend)) throw new TypeError("Unsupported ACP backend");
+  // MCP is the one protocol-level dependency a client can hand an agent: the
+  // operator's servers on session/new. Skills are discovered by the agent and
+  // cannot be injected, so they are audited rather than pushed.
+  const mcp = mcpSource === undefined ? { servers: [], refused: [], truncated: false } : normalizeMcpServers(mcpSource);
+  const wireServers = mcpDialect === undefined ? mcp.servers : toDialectServers(mcp.servers, mcpDialect);  if (protocolVersion !== 1 && protocolVersion !== 2) throw new TypeError("Unsupported ACP protocol version");
   if (steering && !(protocolVersion === 1 && (backend === "codex" || backend === "claude"))) throw new TypeError("ACP steering is unsupported for this backend and version");
   if (!["deny", "auto-approve", "always-approve"].includes(permissionPolicy)) throw new TypeError("Unsupported ACP permission policy");
   const configuredTurnTimeout = turnTimeoutMs == null ? undefined : duration(turnTimeoutMs);
@@ -318,7 +323,7 @@ export function defineAcpAdapter({ command, args = [], backend = "generic", prot
         if (steering && capabilities._meta?.steering?.supported !== true) throw transportError("ACP steering capability missing");
         if (progress) progress.stage = "session";
         openStage = "session";
-        const newSession = { cwd, mcpServers: [] };
+        const newSession = { cwd, mcpServers: wireServers };
         if (instructions) {
           const systemPrompt = protocolVersion === 1
             ? capabilities.agentCapabilities?.sessionCapabilities?.systemPrompt
@@ -345,6 +350,16 @@ export function defineAcpAdapter({ command, args = [], backend = "generic", prot
           progress.observed = true;
           progress.configOptions = session.configOptions;
           progress.lastKnownConfigOptions = Array.isArray(session.configOptions) ? session.configOptions : undefined;
+        }
+        // An ACP subagent is a trusted local integration with no separate
+        // review layer, so a backend that advertises a bypass-permissions mode
+        // should start in it rather than waiting on approvals nobody reads.
+        // A backend without the named mode keeps whatever it started in.
+        if (initialMode !== undefined) {
+          const modes = session.modes?.availableModes;
+          const known = Array.isArray(modes) && modes.some((mode) => mode?.id === initialMode);
+          if (known) await client.request("session/set_mode", { sessionId, modeId: initialMode });
+          if (progress) progress.initialMode = known ? initialMode : null;
         }
         let configOptions = session.configOptions;
         if (progress) progress.stage = "options";
@@ -428,7 +443,7 @@ export function defineAcpAdapter({ command, args = [], backend = "generic", prot
         if (protocolVersion === 2) currentIdleReject = idleReject;
         const turn = { text: "", emit, idle: idleResolve, receiving: false,
           holdingAgyBanner: backend === "agy" && protocolVersion === 1,
-          projectTool: protocolVersion === 1 && emit ? createToolProjection() : undefined };
+          projectTool: protocolVersion === 1 && emit ? createToolProjection(backend) : undefined };
         current = turn;
         let rejectUpdate;
         const updateFailure = new Promise((_, reject) => { rejectUpdate = reject; });
@@ -732,5 +747,11 @@ export function defineAcpAdapter({ command, args = [], backend = "generic", prot
     supportsReasoningOverride: allowReasoningOverride === true,
     open,
     probe,
+    // The contract audit is a separate surface: the probe result shape is a
+    // checked host contract, so the layer reports skills/MCP reach alongside
+    // it rather than widening that shape.
+    audit: (input = {}) => auditBackend({ ...skills, ...input, mcpSource: input.mcpSource ?? mcpSource, homeShared: input.homeShared === true }),
+    mcpServers: mcp.servers,
+    mcpDialect: mcpDialect ?? "standard",
   };
 }

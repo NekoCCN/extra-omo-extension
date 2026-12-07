@@ -240,3 +240,29 @@ runtime, not by an existing task or session. The runtime checks selection
 again before dispatch; no fallback occurs if it cannot confirm the managed
 model. The manager does not edit credentials, adapter code, approval policy,
 or OmO's main model registry.
+
+## /acpagent
+
+Lists registered ACP backends and inspects advertised models in the TUI.
+RPC uses `--json` and returns the shared machine envelope.
+
+| Action | Request | Result |
+|---|---|---|
+| `list` | `{}` | every manifest role, its managed model, and separate role and category bindings; registration does not imply dispatchability |
+| `models` | `{"action":"models","role":"external-qodercn"}` | the models and Thinking levels that backend advertises right now |
+| `health` | `{"action":"health","role":"..."}` | probe result; sends no model turn unless `verify: true` |
+| `set` | `{"action":"set","role":"...","model":"glm-5.4"}` | writes the managed model only after the backend confirms it; explicit `null` clears it |
+
+`set` is the model-selection path. The value lands in the manifest's
+`managedModels`, which the next staged runtime reads as `modelOverride`.
+Unadvertised or unconfirmed models are refused. This is a role-level default,
+not a per-task override. Health probes without a persona do not establish
+whether a direct role can deliver system instructions.
+
+```sh
+/acpagent --json '{"action":"models","role":"external-codebuddy"}'
+```
+
+Measured 2026-12-07: after `set`, probing with that role returned
+`status: ready` and `model.match: advertised` for `external-qodercn`
+(`qmodel_latest`) and `external-codebuddy` (`glm-5.4`).

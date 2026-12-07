@@ -30,8 +30,8 @@ const peer = String.raw`
   const sessionId = "foreign-session-secret";
   const update = data => send({ method: "session/update", params: { sessionId, update: data } });
   const chunk = text => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-  const tool = (id, name, kind) => update({ sessionUpdate: "tool_call", toolCallId: id, name, kind,
-    status: "pending", title: "/private/peer-tool-title", rawInput: { command: "raw-command-secret" },
+  const tool = (id, name, kind, title = "/private/peer-tool-title") => update({ sessionUpdate: "tool_call", toolCallId: id, name, kind,
+    status: "pending", title, rawInput: { command: "raw-command-secret" },
     locations: [{ path: "/private/peer-tool-path" }] });
   const end = (id, status) => update({ sessionUpdate: "tool_call_update", toolCallId: id, status,
     rawOutput: "raw-result-secret", content: status === "completed" ? [{ type: "content", content: { type: "text", text: "raw-payload-secret" } }] : [] });
@@ -67,8 +67,9 @@ const peer = String.raw`
         chunk("pem-body-secret\n-----END PRIVATE KEY-----\n");
         chunk("start of long line " + "x".repeat(20_000) + " beyond-display-limit\n" + ${JSON.stringify(paragraphBatch)});
         update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thought-secret" } });
-        tool("foreign-read-id", "read_file", "read");
-        update({ sessionUpdate: "tool_call_update", toolCallId: "foreign-read-id", status: "in_progress" });
+        tool("foreign-read-id", undefined, "other", "Read /private/peer-tool-title");
+        update({ sessionUpdate: "tool_call_update", toolCallId: "foreign-read-id",
+          status: "in_progress", kind: "read", title: "Read /private/peer-tool-title" });
         tool("foreign-write-id", "write_file", "edit");
         tool("foreign-pending-id", "scan_workspace", "other");
         chunk("Progress ready.\n");
@@ -102,7 +103,7 @@ function watchReady(directory, file = "ready") {
   });
 }
 
-async function nativeTaskFixture() {
+async function nativeTaskFixture({ backend = "generic", resultText = "raw-payload-secret" } = {}) {
   const root = await mkdtemp(join(tmpdir(), "omo-acp-transcript-"));
   const agent = join(root, ".omo", "agent");
   const cwd = join(root, "project");
@@ -132,11 +133,12 @@ async function nativeTaskFixture() {
       baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", apiKey: "unused-local-fixture",
       models: [{ id: "local-test", name: "Local fixture", contextWindow: 131072, maxTokens: 2048 }],
     } } }),
-    writeFile(script, peer),
+    writeFile(script, peer.replace('"raw-payload-secret"', () => JSON.stringify(resultText))),
     writeFile(adapter, `
       import { defineAcpAdapter } from ${JSON.stringify(new URL("./acp/adapter.js", import.meta.url).href)};
       export const { adapterVersion, open } = defineAcpAdapter({
         command: ${JSON.stringify(process.execPath)}, args: [${JSON.stringify(script)}],
+        backend: ${JSON.stringify(backend)},
         requestTimeoutMs: 2_000, turnTimeoutMs: 12_000, shutdownTimeoutMs: 200
       });
     `),
@@ -204,7 +206,7 @@ async function nativeTaskFixture() {
         result = JSON.parse(row.message.slice(16));
       }
       if (row.type === "response" && row.id === id) {
-        expect(row.success).toBe(true);
+        expect(row).toMatchObject({ success: true });
         expect(result).toBeDefined();
         return result;
       }
@@ -299,6 +301,28 @@ pinned("a native ACP journal preserves live paragraphs and correlated safe termi
     await run.catch(() => undefined);
   }
 }, 60_000);
+
+pinned("a structured ACP terminal result reaches the native journal without raw payloads", async () => {
+  const { cwd, state, call, record } = await nativeTaskFixture({
+    backend: "agy", resultText: "Structured tool result; password=fixture-password.",
+  });
+  const ready = watchReady(cwd);
+  const run = call("task", { category: "deep-low", execution_mode: "in-process", prompt: "Read the fixture." });
+  try {
+    await Promise.race([ready, run.then(() => { throw new Error("Task ended before tool progress"); })]);
+    await writeFile(join(cwd, "release"), "release");
+    await run;
+    const journal = await readJournal(state, await record());
+    const read = journal.messages.flatMap(message => message.role === "assistant" ? message.content : [])
+      .find(block => block.type === "toolCall" && block.name === "read");
+    expect(journal.messages.find(message => message.role === "toolResult" && message.toolCallId === read?.id))
+      .toMatchObject({ toolName: "read", isError: false, content: [{ type: "text", text: "Structured tool result; password=[redacted]" }] });
+    expect(journal.raw).not.toMatch(/fixture-password|raw-result-secret|raw-command-secret/u);
+  } finally {
+    await writeFile(join(cwd, "release"), "release");
+    await run.catch(() => {});
+  }
+});
 
 pinned("an external adapter without an ACP wire retains the flattened native task output", async () => {
   const { call, record } = await nativeTaskFixture();

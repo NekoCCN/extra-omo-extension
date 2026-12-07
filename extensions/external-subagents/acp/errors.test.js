@@ -537,3 +537,28 @@ function handle(m) {
   expect(result.errorCode).toBe(-32000);
   expect(JSON.stringify(result)).not.toContain(SECRET);
 });
+
+test("preset backends keep their own identity in diagnostics instead of collapsing to generic", async () => {
+  const code = server + `
+function handle(m) {
+  if (m.method === "initialize") send({jsonrpc:"2.0",id:m.id,result:{protocolVersion:1}});
+  else if (m.method === "session/new") send({jsonrpc:"2.0",id:m.id,error:{code:-32000,message:"auth"}});
+}`;
+  for (const backend of ["qoder", "codebuddy"]) {
+    const adapter = defineAcpAdapter({ command: process.execPath, args: ["-e", code], backend, shutdownTimeoutMs: 50 });
+    const result = await adapter.probe({ cwd: process.cwd() });
+    expect(result.backend).toBe(backend);
+    expect(result.status).toBe("auth_required");
+    try {
+      await adapter.open({ cwd: process.cwd(), signal: new AbortController().signal });
+      throw new Error("expected open to fail");
+    } catch (error) {
+      expect(error.message).toContain(`backend=${backend}`);
+      expect(error.message).not.toContain("backend=generic");
+    }
+  }
+});
+
+test("an unknown backend id is still refused before any process starts", () => {
+  expect(() => defineAcpAdapter({ command: "true", backend: "mystery" })).toThrow(/Unsupported ACP backend/);
+});

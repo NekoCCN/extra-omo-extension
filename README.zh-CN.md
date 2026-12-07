@@ -69,6 +69,8 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 
 后端配置示例在 [ACP 适配器指南](extensions/external-subagents/ACP-README.md)。各后端能做什么见[兼容矩阵](extensions/external-subagents/ACP-CAPABILITIES.md)，想看实现细节可以读 [Native 运行器接口](extensions/external-subagents/NATIVE-CONTRACT.md)。
 
+内置 Qoder CLI、Qoder CLI CN 和 CodeBuddy Code 的预设。支持 ACP 的是终端版 CodeBuddy Code，不是 WorkBuddy 桌面客户端。这些 ACP v1 后端使用各自的登录态，且不公告系统提示通道。直接使用外部角色时不要配置 `prompt`；显式绑定的角色可以用带标签的首轮用户消息传递角色指令，但不具有系统优先级。配置见 [§4e](extensions/external-subagents/ACP-README.md#4e-ready-presets-for-qoder-cli-and-workbuddy--codebuddy-code)。
+
 ## TUI、RPC 和 CLI
 
 既可以在 TUI 用斜杠菜单，也可以通过原生 RPC 或 CLI 调用同一套操作。从已安装依赖的 checkout 运行：

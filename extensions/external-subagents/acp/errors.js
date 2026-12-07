@@ -29,7 +29,7 @@ export const ACP_INVALID_STATE = "ACP_INVALID_STATE";
 export const ACP_CLEANUP_FAILED = "ACP_CLEANUP_FAILED";
 export const ACP_UNKNOWN = "ACP_UNKNOWN";
 
-const BACKENDS = new Set(["generic", "agy", "codex", "claude"]);
+const BACKENDS = new Set(["generic", "agy", "codex", "claude", "qoder", "codebuddy", "qodercn"]);
 const STAGES = new Set(["initialize", "session", "options", "prompt", "verify", "cleanup", "steering"]);
 const CANCELLATION = new Set(["ACP_CANCELLED", "ACP_TURN_TIMEOUT", "ACP_CANCEL_UNCONFIRMED"]);
 const MAX_DETAIL = 500;

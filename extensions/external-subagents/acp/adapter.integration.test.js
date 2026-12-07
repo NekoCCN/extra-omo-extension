@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createBridge } from "../runtime.js";
 
 const server = `
@@ -87,5 +88,43 @@ test("OMO bridge preserves actual ACP cancellation uncertainty", async () => {
   } finally {
     if (child) await child.dispose();
     await rm(root, {recursive:true,force:true});
+  }
+});
+
+test("a preset file is usable straight from the manifest with a bound role", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-acp-preset-integration-"));
+  let child;
+  try {
+    // The preset's default command is the vendor CLI, so this case proves the
+    // manifest wiring, not the vendor binary: it points the preset at the same
+    // scripted peer through its documented env override.
+    const peer = join(root, "peer.cjs");
+    await writeFile(peer, server);
+    const presetPath = fileURLToPath(new URL("../presets/codebuddy.mjs", import.meta.url));
+    const manifest = join(root, "manifest.json");
+    await writeFile(manifest, JSON.stringify({ version: 1, roles: { "external-preset": presetPath } }));
+    process.env.OMO_ACP_PRESET_COMMAND = process.execPath;
+    process.env.OMO_ACP_PRESET_ARGS = JSON.stringify([peer]);
+    try {
+      const bridge = createBridge({
+        env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest },
+        agents: { "external-preset": {} },
+        config: () => ({ agents: { "external-preset": {} } }),
+        native: { inProcess: () => ({}), process: () => ({}) },
+        resolve: () => ({}),
+        toPlan: value => value,
+      });
+      const staged = await bridge.factories.inProcess({}).startStaged({
+        taskId: "preset", agentType: "external-preset", model: "external-task/external-preset", prompt: "first", cwd: root,
+      });
+      child = staged.child;
+      expect(await staged.begin().outcome).toEqual({ status: "completed", finalResponse: "answer:first" });
+    } finally {
+      delete process.env.OMO_ACP_PRESET_COMMAND;
+      delete process.env.OMO_ACP_PRESET_ARGS;
+    }
+  } finally {
+    if (child) await child.dispose();
+    await rm(root, { recursive: true, force: true });
   }
 });

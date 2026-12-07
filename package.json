@@ -18,6 +18,7 @@
   },
   "pi": {
     "extensions": [
+      "./extensions/acpagent/index.js",
       "./extensions/agent-detail-style/index.js",
       "./extensions/auto-compact/index.js",
       "./extensions/herdr-status/index.js",
