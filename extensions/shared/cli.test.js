@@ -74,3 +74,46 @@ test("default CLI errors go to stderr with the diagnostic code", async () => {
   expect(stdout).toBe("");
   expect(stderr).toContain("[missing_receipt]");
 });
+
+test("CLI only exposes acp-model for ACP management and diagnostics", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-ext-acp-cli-"));
+  try {
+    const help = await exec(process.execPath, [cli, "--help"], { timeout: 5000 });
+    expect(help.stdout).toContain("acp-model");
+    for (const retired of ["acpagent", "acp-health"]) {
+      expect(help.stdout).not.toContain(retired);
+      await expect(exec(process.execPath, [cli, retired, "--json"], { timeout: 5000 })).rejects
+        .toMatchObject({ code: 2, stdout: expect.stringContaining('"ok":false') });
+    }
+
+    const host = join(root, "fixture-host.cjs");
+    await writeFile(host, `const { createInterface } = require("node:readline");
+const send = (value) => console.log(JSON.stringify(value));
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const r = JSON.parse(line);
+  const response = { type: "response", id: r.id, command: r.type, success: true };
+  if (r.type === "get_commands") {
+    send({ ...response, data: { commands: [{ name: "acp-model", source: "extension" }] } });
+    return;
+  }
+  if (r.type !== "prompt" || r.message !== '/acp-model --json {"action":"list"}') return process.exit(3);
+  send({ type: "extension_ui_request", method: "notify", message:
+    'OMO_EXT_V1 {"version":1,"command":"acp-model","ok":true,"result":{"manifest":"/m.json","scope":"next_staged_runtime","restartRequired":true,"agents":[{"role":"external-qoder","enabled":false,"managed":true,"managedModel":null,"boundRoles":["worker"],"boundCategories":[]}]}}' });
+  send(response);
+});
+`);
+    const jsonOut = await exec(process.execPath, [cli, "acp-model", "--data", '{"action":"list"}', "--omo", host, "--json"], { timeout: 5000 });
+    expect(JSON.parse(jsonOut.stdout)).toMatchObject({
+      version: 1,
+      command: "acp-model",
+      ok: true,
+      result: { agents: [{ role: "external-qoder", enabled: false }] },
+    });
+    const textOut = await exec(process.execPath, [cli, "acp-model", "--data", '{"action":"list"}', "--omo", host], { timeout: 5000 });
+    expect(textOut.stdout).toContain("ACP models");
+    expect(textOut.stdout).toContain("external-qoder  ·  disabled");
+    expect(textOut.stdout).toContain("next staged runtime");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

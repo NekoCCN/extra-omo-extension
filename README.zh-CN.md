@@ -10,7 +10,7 @@
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的七个扩展。想用 ACP 的话，按下面的步骤单独配置。
+重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的八个扩展。想用 ACP 的话，按下面的步骤单独配置。
 
 只想开一个扩展？在 `settings.json` 的包配置里填它的路径：
 
@@ -31,9 +31,10 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 
 | 扩展 | 能做什么 |
 | --- | --- |
+| `acp-model` | 浏览后端公布的 ACP 模型、设置直接角色默认模型、启停后端，以及执行预检或确认后实跑。 |
 | `agent-detail-style` | 点开 **AGENTS** 行，在固定大小的弹窗里滚动；长回复和工具组可以分别折叠。 |
 | `sidebar-density` | 压缩工具和 TODO 行，显示最多八个 **AGENTS**；从 **BACKGROUND** 看后台命令和监控。 |
-| `subagent-model` | 用 `/subagent-model` 修改原生路由，管理已显式启用的 ACP 角色绑定。 |
+| `subagent-model` | 用 `/subagent-model` 修改原生路由，管理各原生角色/分类的 ACP 绑定及已托管的外部角色默认模型。 |
 | `auto-compact` | 用 `/auto-compact` 看上下文占用，为每个模型设置何时开始压缩。 |
 | `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot；在 OmO 模式下注入规划指引。 |
 | `prompts` | 用 `/prompts` 管理自建提示词并设置注入时机。 |
@@ -60,14 +61,17 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 
 `stage.js` 复制前会校验包版本和任务模块的哈希。想切回原版，直接用原来的 `omo` 启动。通用适配器默认使用 `permissionPolicy: "deny"`，供应商凭据和配置由你自己提供。
 
-需要检查适配器时再加载 `/acp-health`。只有显式传 `--verify` 才会向模型发提示：
+使用 `/acp-model`（已包含在 `package.json`）管理 manifest 中的 ACP 后端并执行健康探测。
 
-```sh
-OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overlay/bin/omo.js \
-  --extension /absolute/path/to/extra-omo-extension/extensions/external-subagents/health-command.js
-```
+使用 `/acp-model` 与 `/subagent-model` 时的关键边界：
 
-后端配置示例在 [ACP 适配器指南](extensions/external-subagents/ACP-README.md)。各后端能做什么见[兼容矩阵](extensions/external-subagents/ACP-CAPABILITIES.md)，想看实现细节可以读 [Native 运行器接口](extensions/external-subagents/NATIVE-CONTRACT.md)。
+- **manifest 后端开关与原生角色注册相互独立：** `/acp-model` 的启用/禁用只写入 ACP manifest 的 `disabledBackends`，不会修改原生 OmO 配置（`omo.json`）中的角色注册。被禁用的后端仍保持注册，直接外部角色以及绑定到该后端的原生角色/分类会直接 fail-closed，而不会回退到原生模型路由；`/subagent-model` 禁止新建指向已禁用后端的绑定，但仍允许查看或清除已有绑定。
+- **直接角色默认模型与按角色/分类显式绑定相互独立：** `/acp-model` 设置的是直接外部角色（`external-*`）的默认模型（`managedModels`）；原生角色和分类的显式 ACP 绑定（`roleBindings` / `categoryBindings`）单独在 `/subagent-model` 中管理。
+- **仅限已通告模型与管理范围：** 发现和选择仅覆盖各适配器在预检中当前实际通告的模型 ID，而不是供应商的全部模型。ACP 模型管理不会把模型注册进 OmO 的启动/原生模型注册表，也不会修改主会话的默认模型。
+- **预检与确认后实跑：** 列出后端、发现模型和默认健康检查不会发送模型请求。只有显式确认验证（RPC/CLI 同时传 `verify: true` 与 `confirm: true`，或在 TUI 中确认）才会发送一次模型请求，可能产生费用。
+- **需要重启生效：** 保存到 manifest 的修改（`set`、`enable`、`disable` 及 ACP 绑定）只在下一个新启动的 staged OmO 运行时生效（需重启 OmO）。
+
+CLI/RPC 示例和完整字段说明见 [`/acp-model` 接口文档](docs/interfaces.md#acp-model)。后端配置示例在 [ACP 适配器指南](extensions/external-subagents/ACP-README.md)，各后端能做什么见[兼容矩阵](extensions/external-subagents/ACP-CAPABILITIES.md)，实现细节可以读 [Native 运行器接口](extensions/external-subagents/NATIVE-CONTRACT.md)。
 
 内置 Qoder CLI、Qoder CLI CN 和 CodeBuddy Code 的预设。支持 ACP 的是终端版 CodeBuddy Code，不是 WorkBuddy 桌面客户端。这些 ACP v1 后端使用各自的登录态，且不公告系统提示通道。直接使用外部角色时不要配置 `prompt`；显式绑定的角色可以用带标签的首轮用户消息传递角色指令，但不具有系统优先级。配置见 [§4e](extensions/external-subagents/ACP-README.md#4e-ready-presets-for-qoder-cli-and-workbuddy--codebuddy-code)。
 
@@ -79,6 +83,8 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 node bin/omo-ext.js mode
 node bin/omo-ext.js auto-compact --data '{"action":"preview","percent":45}'
 node bin/omo-ext.js subagent-model --data '{"kind":"external"}' --json
+node bin/omo-ext.js acp-model --data '{"action":"list"}'
+node bin/omo-ext.js acp-model --data '{"action":"models"}' --json
 ```
 
 [接口参考](docs/interfaces.md)列出了命令、请求和回执示例，以及 ACP 模型管理的启用条件。CLI 默认输出可读文本，加 `--json` 输出结构化结果。

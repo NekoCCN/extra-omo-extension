@@ -343,7 +343,7 @@ reports `Unable to reap ACP process`, so both presets raise the shutdown grace
 lists none). A probe run wrote a telemetry directory under the Qoder home, so
 treat telemetry as on unless you isolate the home.
 
-**`/acp-health` cannot see the persona path.** `health-data.js` calls `probe({
+**Health preflight in `/acp-model` cannot see the persona path.** `health-data.js` calls `probe({
 cwd, verify })` without `instructions` and without
 `allowFirstTurnInstructionPrefix`. For any backend with no standard system
 channel (AGY included, and both presets), a `ready` health result therefore
@@ -406,7 +406,7 @@ const audit = adapter.audit({ cwd: projectRoot, homeShared: process.env.OMO_ACP_
 ```
 
 `audit` returns counts and names only. It never contains a command line, URL,
-header value, env value or token, so it is safe to surface in `/acp-health` output
+header value, env value or token, so it is safe to surface in `/acp-model` health output
 and logs:
 
 ```json
@@ -560,7 +560,7 @@ An overlay cache should include `await getOverlayPatchFingerprint()` from `stage
 
 Launchers that already key on `stage.js` separately can instead use `await stageRuntimeHash(bridgePath)` for the runtime part. Pass an absolute path to the bridge source file, normally `runtime.js`. Tests can pass a differently named fixture file; the same three named leaves must be present beside it. Unlisted files are ignored and a missing listed file rejects the hash. The launcher can inject its own hash function in tests that do not create the staged dependencies.
 
-The historical handshake, live smoke, and RPC probes cited as evidence below were run in a maintainer worktree and are not shipped. To check a configured peer without a model turn, use [`/acp-health <role> --json`](#11d-rpc-exact-event-schema-and-correlation). The bundled tests use local fixtures; they do not prove vendor authentication, entitlement, or billing behavior.
+The historical handshake, live smoke, and RPC probes cited as evidence below were run in a maintainer worktree and are not shipped. To check a configured peer without a model turn, use the [health action in `/acp-model`](#11d-rpc-request-and-result). The bundled tests use local fixtures; they do not prove vendor authentication, entitlement, or billing behavior.
 
 ## 8. Explicit parity limits (what truthful wrappers refuse)
 
@@ -592,26 +592,15 @@ The historical handshake, live smoke, and RPC probes cited as evidence below wer
 - **Deterministic fixtures.** `acp/adapter.test.js`, `acp/stdio.test.js`, and `acp/adapter.integration.test.js` run a local scripted peer in the same process harness plus the OMO bridge lifecycle. They prove the per-version state machine, output limits, option validation, permission denial, cancel acknowledgement handling (including `ACP_CANCEL_UNCONFIRMED`), follow-up routing, and cleanup of the owned process. They prove nothing about any vendor binary.
 - **Missing live authentication.** No backend has a credentialed end-to-end turn in this repo: actual model and level used versus advertised, real prompt events and terminal `stopReason` completeness, tool calls with allow/deny (including nested calls), cancel of real work with process cleanup, ordered live input with effect identity, post-completion follow-up, cross-process reload with nonempty history and settings, transport and process-failure recovery, owner/epoch/lease fencing, parent hold/input cutoffs, and native policy enforcement at every tool boundary. Each needs a separately authorized, cost-bounded fixture with deterministic gates. Do not replay persisted prompts or consume ambient credentials to reach it.
 
-## 11. Health command (`/acp-health` adoption guide)
+## 11. Health checks in `/acp-model`
 
-One command over native extension command dispatch. It does not register a model or a model-visible tool, does not change installed configuration, and never grants or bypasses permissions. AGY jobs keep the full access permitted by the operator's explicitly selected AGY configuration; the health command neither widens nor narrows that configuration.
+The health action does not register a model or a model-visible tool, change configuration, or bypass permissions. AGY jobs keep the access permitted by the operator's selected AGY configuration.
 
-### 11a. Opt in at launch
+### 11a. Load the extension
 
-The command is not loaded by default. Pass it explicitly with `--extension` and point `OMO_EXTERNAL_SUBAGENTS_MANIFEST` at the same manifest used for real tasks:
+The extension package registers `/acp-model`. From a checkout, you can also load `extensions/acpagent/index.js` with `--extension`. Point `OMO_EXTERNAL_SUBAGENTS_MANIFEST` at the manifest used for real tasks.
 
-```sh
-export OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/adapters.json
-bun /absolute/path/to/omo-ai/bin/omo.js --extension /absolute/path/to/omo-native-extensions/extensions/external-subagents/health-command.js
-```
-
-RPC uses the same flag:
-
-```sh
-bun /absolute/path/to/omo-ai/bin/omo.js --mode rpc --extension /absolute/path/to/omo-native-extensions/extensions/external-subagents/health-command.js
-```
-
-There is no background watcher, automatic polling, or startup probe. Health runs only when you invoke `/acp-health`. An `open_session` caller `env` value for `OMO_EXTERNAL_SUBAGENTS_MANIFEST` overrides the process value for that session only; otherwise the process (host) manifest applies. A session opened without that override falls back to the host manifest, so the same role name can report `unknown_role` there while it probes normally in the overridden session.
+There is no startup probe or background polling. An `open_session` caller's `env` value for `OMO_EXTERNAL_SUBAGENTS_MANIFEST` overrides the process value for that session only. Without an override the host manifest applies.
 
 ### 11b. Adapter export: add `probe`
 
@@ -643,60 +632,25 @@ export const { adapterVersion, open } = defineAcpAdapter({
 
 Health never launches an adapter without `probe`. A legacy module without a `probe` function is reported as `unsupported`, not opened, and no child process is spawned for it.
 
-### 11c. TUI: picker, result, refresh
+### 11c. TUI: picker, preflight, and verification
+
+Open `/acp-model`, select a backend, then choose health preflight, advertised models, or verification. Opening or cancelling the backend picker starts no adapter. Preflight never sends a model prompt, even after a verified run; verification asks for confirmation.
+
+### 11d. RPC: request and result
 
 ```text
-/acp-health
-/acp-health external-agy
-/acp-health external-agy --verify
-/acp-health --verify
+/acp-model --json {"action":"health","role":"external-agy"}
+/acp-model --json {"action":"models"}
+/acp-model --json {"action":"health","role":"external-agy","verify":true,"confirm":true}
 ```
 
-- Bare `/acp-health` shows `ACP health: select role` with the manifest role names only. Cancelling the picker starts no adapter and sends no prompt.
-- A named role skips the picker and probes that role once.
-- The result screen is titled `ACP health: <role>` and lists `Status | Auth | Verify`, `Configured | Selected | Match`, one `Model: <label> (<id>)` line per advertised choice (or `Models: unknown`), plus `Refresh` and `Dismiss`.
-- `Refresh` re-probes the same role with `verify: false`, even when the first probe used `--verify`. `Dismiss` exits without running anything further.
-- `--verify` in TUI without a role asks the picker first, then verifies exactly the chosen role once. Later refreshes do not repeat the model turn.
-- Non-JSON use outside TUI returns `interactive_ui_required` without starting an adapter.
+Use `get_commands` to discover `acp-model` and send `--json` requests one at a time. Read the `OMO_EXT_V1 ` notification and the matching RPC response as described in the [interface reference](../../docs/interfaces.md#native-rpc). The notification's own ID is not the prompt ID.
 
-### 11d. RPC: exact event, schema, and correlation
-
-```text
-/acp-health external-agy --json
-/acp-health --json
-/acp-health external-agy --json --verify
-```
-
-- `--json` is required on RPC. It never shows a picker and never asks an interactive question.
-- The result is one matching health notification plus the normal prompt response. Call `get_commands` first to confirm `acp-health` is listed, then issue one `/acp-health` prompt at a time and look for an `extension_ui_request` notification with the prefix below between your `prompt` send and its matching `response`. Do not match the notify event's own `id` to the prompt `id`: they differ, so concurrent prompts would overlap windows.
-
-```json
-{
-  "id": "health",
-  "type": "prompt",
-  "sessionId": "<session>",
-  "message": "/acp-health external-agy --json"
-}
-```
-
-Abbreviated result event:
-
-```json
-{
-  "id": "<notify-id>",
-  "type": "extension_ui_request",
-  "method": "notify",
-  "message": "ACP_HEALTH {\"results\": [{\"role\": \"external-agy\"}]}"
-}
-```
-
-The prompt above uses `"id": "health"`; the notify event carries its own `"id"` (`"<notify-id>"`). The two ids differ by design.
-
-- In JSON mode, `message` starts with `ACP_HEALTH ` followed by `{ "results": [...] }` or a command error: `invalid_arguments`, `verify_requires_role`, `manifest_unavailable`, or `unknown_role`. An explicit role is required only with `--verify`. Plain `--json` without a role checks every manifest role sequentially; a named role checks only that role.
+- `health` requires a role and returns its observation in `result.health`. `models` without a role probes enabled backends without sending prompts; with a role it inspects only that backend.
 - The check adds no conversation messages and emits no host `agent_start`, `turn_start`, or `message_start` event.
 - Reports project only the documented fields, not raw peer errors, credentials, or prompt content. Model IDs and labels come from the peer; the command strips control characters, redacts recognized absolute paths and URLs, and caps each text field at 160 characters. This filtering is not a general secret scrubber. `errorCode` is a safe integer, `ACP_CANCELLED`, `ACP_TURN_TIMEOUT`, `ACP_CANCEL_UNCONFIRMED`, or `null`.
 
-Example `results[0]` shape:
+Example `result.health` shape:
 
 ```json
 {
@@ -727,11 +681,11 @@ Example `results[0]` shape:
 - `verification`: `not_run` (default), `passed` (exact nonce echo), or `failed`.
 - Profile and model advertisement do not prove execution identity. An advertised choice, a matching `configured` ID, or a peer-reported `selected` value describes what the server advertised in this session only. It does not prove which model, profile, entitlement, or billing path a real turn would use, and a passing preflight does not prove the selected AGY profile or tool policy.
 
-### 11f. Default runs no prompt; `--verify` can spend one model turn
+### 11f. Preflight runs no prompt; verification can spend one model turn
 
 - Default (`verify: false`) opens a fresh ACP session (`initialize`, empty `session/new`, option validation), then follows the same formal close and transport cleanup path as the adapter. It never calls `authenticate` or sends `session/prompt`.
-- After preflight succeeds, `--verify` sends one bounded model prompt to that session: `Do not use tools. Reply with exactly: <16-hex-char nonce>`. It passes only if the turn completes with an exact trimmed echo. A response mismatch, error, or cancellation fails verification; if preflight fails, verification does not run. The instruction not to use tools is not a sandbox or an override of vendor-local policy.
-- `--verify` needs explicit authorization and may incur provider charges on a live backend. It is never used implicitly: RPC `--json --verify` without exactly one named role returns `verify_requires_role` and launches zero adapters, and TUI `Refresh` never repeats the verified turn.
+- After preflight succeeds, verification sends one bounded model prompt to that session: `Do not use tools. Reply with exactly: <16-hex-char nonce>`. It passes only if the turn completes with an exact trimmed echo. A response mismatch, error, or cancellation fails verification; if preflight fails, verification does not run. The instruction not to use tools is not a sandbox or an override of vendor-local policy.
+- Verification may incur provider charges. RPC requires `verify: true` and `confirm: true` for a named role; TUI requires confirmation. A subsequent preflight never repeats the verified turn.
 - The health command never grants AGY permissions. The probe answers `session/request_permission` with `cancelled`, inherits only the wrapper's filtered environment plus your explicit `env` overlay, and adds no approval-bypass flags or credential variables. To preserve full file, network, or tool access for real AGY work, deliberately choose the AGY configuration that allows it (your AGY profile/config selection and its own server-side policy); host permission inheritance or an automatic bypass does not grant it, and health does not change it.
 
 ### 11g. No-live-credentials check (fixture only)
@@ -739,13 +693,13 @@ Example `results[0]` shape:
 No vendor binary, account, or network turn is needed. Placeholders in `<angle brackets>` are caller inputs:
 
 ```sh
-# Deterministic fixture peers only: adapter, stdio, bridge, and health-command cases.
+# Deterministic fixture peers only: adapter, stdio, bridge, and management cases.
 bun test ./extensions
 ```
 
 ```sh
-# Fixture health-command cases only (includes the fixture verify/no-verify paths).
-bun test ./extensions/external-subagents/health-command.test.js
+# ACP model management, including fixture verify/no-verify paths.
+bun test ./extensions/acpagent/acpagent.test.js
 ```
 
 The historical staged entrypoint probe (not shipped) used a synthetic peer to check one `session/new`, zero `session/prompt` calls, and no assistant or turn events. The fixture `passed` results prove the `verify` plumbing only; they prove nothing about any vendor binary, model, entitlement, or charge.
@@ -765,7 +719,7 @@ Shape: `[CODE] backend=<generic|agy|codex|claude|qoder|codebuddy> stage=<initial
 ### 12a. Diagnose without spending a turn
 
 1. Read the stored message via native `task_output` for the failed task. Actual delivery to the parent can be held (for example under pause) and honors ownership and delivery rules, but the stored `error_message` remains queryable even when the parent turn cannot auto-start.
-2. Probe the same role without a model turn: `/acp-health <role> --json` (see §11d). It returns `status | auth | stage`, `errorCode`, and the model block — no `authenticate`, no `session/prompt`.
+2. Probe the same role without a model turn: `/acp-model --json {"action":"health","role":"<role>"}` (see §11d). It returns `status | auth | stage`, `errorCode`, and the model block — no `authenticate`, no `session/prompt`.
 3. A classified terminal failure removes the continue hint. `task_send` into that failed session is refused, and dependent DAG nodes are skipped instead of consuming partial output. Live steering has a separate injection receipt: it does not complete the underlying turn.
 
 ### 12b. Stable codes (from `acp/errors.js`)
@@ -797,12 +751,12 @@ Health text fields are capped at 160 characters with paths/URLs redacted (hygien
 ### 12c. External auth is not OMO credentials
 
 - `ACP_AUTH_REQUIRED` names the external `backend` (for example `agy`), never OMO login. Fix it outside the wrapper: the provider account, the adapter's own credential selection (for example which CLI the adapter shells out to), or the operator-chosen AGY profile/config — not the OMO model, registry, or login.
-- Health never calls `authenticate` and never spends a turn by default; `--verify` needs explicit authorization and may be billed. A fixture `passed` proves only the echo plumbing.
+- Health never calls `authenticate` and never spends a turn by default; verification needs explicit authorization and may be billed. A fixture `passed` proves only the echo plumbing.
 - `auth: unknown` is not proof of anonymous access. A `session/new` that allocates while reporting unauthenticated status proves allocation only, not model invocation, entitlement, or billing (see §10).
 
 ### 12d. Safe manual recovery
 
-1. Fix the cause outside the wrapper (provider auth, configured model/options, executable path, or protocol version), then re-probe with `/acp-health <role> --json` until `status: ready`. `ready` is preflight only — it never proves a turn will succeed. Closing an auth failure additionally needs the provider-side credential fix, confirmed by a fresh preflight and, only with explicit authorization, a consented `--verify` turn (see §11f).
+1. Fix the cause outside the wrapper (provider auth, configured model/options, executable path, or protocol version), then re-probe with `/acp-model --json {"action":"health","role":"<role>"}` until `status: ready`. `ready` is preflight only — it never proves a turn will succeed. Closing an auth failure additionally needs the provider-side credential fix, confirmed by a fresh preflight and, only with explicit authorization, a confirmed verification turn (see §11f).
 2. Inspect side effects first when the code is `ACP_CANCEL_UNCONFIRMED`, `ACP_TURN_TIMEOUT`, or `ACP_TRANSPORT_LOST`: cancellation, timeout, and process loss are never proof that nothing ran. Check the workspace, the provider side, and billing before doing anything else.
 3. Start a fresh task; never resume, replay, or `task_send` into the failed session. Explicit `workflow retry` is a new task id, not continuation, and external tasks are excluded from automatic infra-retry. Restore/reattach is refused as `respawn_failed`.
 4. Never add login, fallback, paid preflight, retry, approval-bypass flags, or credential variables to work around a failure, and never widen or narrow the operator-selected AGY permission posture: health answers `session/request_permission` with `cancelled` and changes nothing, so full file/network/tool access stays exactly what the operator's AGY configuration allows (see §6, §11f).

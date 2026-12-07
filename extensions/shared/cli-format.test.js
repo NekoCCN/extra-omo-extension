@@ -132,3 +132,67 @@ test("created route receipt identifies its category and restart requirement", ()
   expect(formatted).toContain("new-route");
   expect(formatted).toMatch(/restart/i);
 });
+
+test("acp-model formatting shows enabled state, catalogue failures, and manifest restart scope", () => {
+  const list = formatReceipt({
+    ok: true,
+    command: "acp-model",
+    result: {
+      agents: [
+        { role: "external-a", enabled: true, managed: true, managedModel: "m1", boundRoles: ["worker"], boundCategories: [] },
+        { role: "external-b", enabled: false, managed: false, managedModel: null, boundRoles: [], boundCategories: ["deep"] },
+      ],
+    },
+  });
+  expect(list).toContain("external-a  ·  enabled  ·  m1  ·  managed  ·  roles: worker");
+  expect(list).toContain("external-b  ·  disabled  ·  adapter default  ·  read only  ·  categories: deep");
+  expect(list).toContain("separate from native OMO role registration");
+  expect(list).toContain("next staged runtime / restart required");
+
+  const catalogue = formatReceipt({
+    ok: true,
+    command: "acp-model",
+    result: {
+      roles: [
+        { role: "external-a", status: "ready", selected: "m1", models: [{ id: "m1" }, { id: "m2" }] },
+        { role: "external-c", status: "unavailable", auth: "required", errorCode: null, models: [] },
+      ],
+    },
+  });
+  expect(catalogue).toContain("external-a  ·  ready  ·  m1  ·  2 advertised");
+  expect(catalogue).toContain("external-c  ·  unavailable");
+
+  const toggled = formatReceipt({
+    ok: true,
+    command: "acp-model",
+    result: { role: "external-a", enabled: false, managedModel: "m1", changed: true, scope: "next_staged_runtime", restartRequired: true },
+  });
+  expect(toggled).toMatch(/Enabled\s+no/);
+  expect(toggled).toContain("next staged runtime / restart required");
+});
+
+test("subagent-model formatting surfaces disabled external and bound backend state", () => {
+  const list = formatReceipt({
+    ok: true,
+    command: "subagent-model",
+    result: {
+      routes: [
+        { kind: "external", name: "external-disabled", enabled: false, managed: false, managedModel: null },
+        { kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available",
+          acpBinding: { backend: "external-disabled", model: null }, acpBackendEnabled: false },
+      ],
+    },
+  });
+  expect(list).toContain("ACP  ·  external-disabled  ·  disabled");
+  expect(list).toContain("ACP external-disabled (disabled) / adapter default");
+
+  const detail = formatReceipt({
+    ok: true,
+    command: "subagent-model",
+    result: {
+      kind: "native", section: "agents", name: "worker", primary: "native/model", status: "available",
+      acpBinding: { backend: "external-disabled", model: null }, acpBackendEnabled: false,
+    },
+  });
+  expect(detail).toMatch(/ACP backend\s+disabled/);
+});

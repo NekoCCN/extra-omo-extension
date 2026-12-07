@@ -107,7 +107,7 @@ function watchReady(directory, file = "ready") {
   });
 }
 
-async function nativeTaskFixture({ backend = "generic", resultText = "raw-payload-secret" } = {}) {
+async function nativeTaskFixture({ backend = "generic", resultText = "raw-payload-secret", disabledBackends } = {}) {
   const root = await mkdtemp(join(tmpdir(), "omo-acp-transcript-"));
   const agent = join(root, ".omo", "agent");
   const cwd = join(root, "project");
@@ -128,6 +128,7 @@ async function nativeTaskFixture({ backend = "generic", resultText = "raw-payloa
   const json = (path, value) => writeFile(path, JSON.stringify(value));
   await Promise.all([
     json(manifest, { version: 1, roles: { "external-acp": adapter, "external-legacy": legacy },
+      disabledBackends,
       categoryBindings: { "deep-low": { backend: "external-acp", model: null } } }),
     json(join(root, ".omo/omo.json"), {
       agents: { "external-acp": { description: "Fixture ACP" }, "external-legacy": { description: "Fixture non-ACP" } },
@@ -338,6 +339,15 @@ pinned("an external adapter without an ACP wire retains the flattened native tas
   expect(terminal.child_session_id).toBeUndefined();
   const fallback = await call("task_output", { task_id: terminal.task_id, mode: "full" });
   expect(JSON.stringify(fallback)).toContain("assistant: Non-ACP adapter answer.");
+}, 45_000);
+
+pinned("a disabled backend rejects direct and category-bound native dispatch before sending a prompt", async () => {
+  const { cwd, call } = await nativeTaskFixture({ disabledBackends: { "external-acp": true } });
+  for (const target of [{ subagent_type: "external-acp" }, { category: "deep-low" }]) {
+    const outcome = await call("task", { ...target, execution_mode: "in-process", prompt: "fail-after-dispatch" });
+    expect(JSON.stringify(outcome)).toMatch(/external-acp[^"]*disabled|disabled[^"]*external-acp/iu);
+    expect(existsSync(join(cwd, "peer-events"))).toBe(false);
+  }
 }, 45_000);
 
 for (const route of ["direct", "dag"]) pinned(`real staged ${route} cancellation reaches the ACP peer once`, async () => {

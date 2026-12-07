@@ -1,5 +1,5 @@
 import { CommandError, requireFields } from "../shared/command.js";
-import { describeExternal, getExternalBindings, probeExternal, probeRoleBinding, setExternalModel, setNativeBinding } from "../external-subagents/external-models.js";
+import { describeExternal, getExternalBindings, isExternalEnabled, probeExternal, probeRoleBinding, setExternalModel, setNativeBinding } from "../external-subagents/external-models.js";
 import { canonicalRouteName, createRoute, readRouteConfig, readTaskConfig } from "./config.js";
 import { availableModels, detailsFor, editFor, followsParent, readRoutes, readUserConfig, saveConfig, sections } from "./routes.js";
 
@@ -11,7 +11,8 @@ export async function listRoutes(ctx, bindings, kind) {
     const map = route.section === "agents" ? bindings.roleBindings : bindings.categoryBindings ?? {};
     const acpBinding = Object.hasOwn(map, route.name) ? map[route.name] : undefined;
     const nativeFollowsParent = followsParent(route);
-    return { ...route, ...(acpBinding ? { acpBinding } : {}),
+    return { ...route,
+      ...(acpBinding ? { acpBinding, acpBackendEnabled: isExternalEnabled(bindings, acpBinding.backend) } : {}),
       followsParent: nativeFollowsParent && !acpBinding,
       ...(nativeFollowsParent && acpBinding ? { nativeFollowsParent: true } : {}) };
   });
@@ -20,7 +21,10 @@ export async function listRoutes(ctx, bindings, kind) {
       const map = section === "agents" ? bindings.roleBindings : bindings.categoryBindings ?? {};
       for (const [name, acpBinding] of Object.entries(map)) {
         if (!native.some((route) => route.section === section && route.name === name)) {
-          native.push({ kind: "native", section, name, primary: null, status: "unavailable", missing: true, profile: null, acpBinding });
+          native.push({
+            kind: "native", section, name, primary: null, status: "unavailable", missing: true, profile: null,
+            acpBinding, acpBackendEnabled: isExternalEnabled(bindings, acpBinding.backend),
+          });
         }
       }
     }

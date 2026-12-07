@@ -1,5 +1,5 @@
 import { CommandError, machineCommand } from "../shared/command.js";
-import { getExternalBindings, probeExternal, setExternalModel } from "../external-subagents/external-models.js";
+import { getExternalBindings, isExternalEnabled, probeExternal, setExternalModel } from "../external-subagents/external-models.js";
 import { listRoutes, manageRoutes } from "./management.js";
 import { pickList, pickModel, pickRouteAction } from "./model-picker.js";
 import { availableModels, detailsFor, editFor, followsParent, readRoutes, readUserConfig, saveConfig, thinkingLevels } from "./routes.js";
@@ -8,12 +8,16 @@ const nativeModelChoices = async (ctx) => [...(await availableModels(ctx)).keys(
 const adapterDefault = "适配器默认";
 
 function routeLabel(route) {
-  if (route.kind === "external") return `ACP    ${route.name}  ·  ${route.managedModel ?? "适配器默认"}`;
+  if (route.kind === "external") {
+    const state = route.enabled === false ? "已禁用" : "已启用";
+    return `ACP    ${route.name}  ·  ${state}  ·  ${route.managedModel ?? "适配器默认"}`;
+  }
   const group = route.section === "agents" ? "角色" : "分类";
   if (route.acpBinding) {
     const native = followsParent(route) ? "跟随父会话" : route.primary ?? "未解析";
     const { backend, model, reasoning } = route.acpBinding;
-    return `${group}   ${route.name}  ·  ACP ${backend} / ${model ?? adapterDefault}${reasoning ? ` · Thinking ${reasoning}` : ""}  ·  原生 ${native}`;
+    const backendState = route.acpBackendEnabled === false ? " (已禁用)" : "";
+    return `${group}   ${route.name}  ·  ACP ${backend}${backendState} / ${model ?? adapterDefault}${reasoning ? ` · Thinking ${reasoning}` : ""}  ·  原生 ${native}`;
   }
   return `${group}   ${route.name}  ·  ${followsParent(route) ? "跟随父会话" : route.primary ?? "未解析"}`;
 }
@@ -52,22 +56,26 @@ async function pickAcpThinking(ctx, target, binding, afterModelChoice = false) {
 async function editNativeBinding(ctx, bindings, route) {
   const target = { kind: "native", section: route.section, name: route.name };
   const current = route.acpBinding;
+  const enabledBackends = Object.keys(bindings.roles).sort().filter((name) => isExternalEnabled(bindings, name));
+  const currentEnabled = current ? isExternalEnabled(bindings, current.backend) : false;
   let action;
   let value = null;
   do {
     action = await pickList(ctx.ui, {
       title: `ACP 绑定 · ${route.name}`,
       items: [
-        { value: "select", label: "探测并选择 ACP 后端和模型" },
-        ...(current?.model ? [{ value: "thinking", label: "探测并选择 ACP Thinking" }] : []),
+        ...(enabledBackends.length ? [{ value: "select", label: "探测并选择 ACP 后端和模型" }] : []),
+        ...(current?.model && currentEnabled ? [{ value: "thinking", label: "探测并选择 ACP Thinking" }] : []),
         ...(current?.reasoning ? [{ value: "clearThinking", label: "恢复适配器默认 Thinking（保留模型，无需探测）" }] : []),
         ...(current ? [{ value: "clear", label: "清除 ACP 绑定" }] : []),
       ],
       details: [
-        `当前  ${current ? `${current.backend} · ${current.model ?? adapterDefault}` : "未绑定"}`,
+        `当前  ${current ? `${current.backend}${currentEnabled ? "" : "（已禁用，运行时将 fail-closed）"} · ${current.model ?? adapterDefault}` : "未绑定"}`,
         ...(current ? [`ACP Thinking（已保存）：${current.reasoning ?? adapterDefault}`,
-          ...(current.model === null ? ["指定 ACP 模型后才能设置 Thinking。"] : [])] : []),
-        "重开 OMO 后生效；运行时会重新检查权限与执行模式。",
+          ...(current.model === null ? ["指定 ACP 模型后才能设置 Thinking。"] : []),
+          ...(!currentEnabled ? ["当前绑定的 ACP 后端已禁用：仅支持清除绑定或清除 Thinking，或在 /acp-model 中重新启用。"] : [])] : []),
+        ...(!enabledBackends.length ? ["没有已启用的 ACP 后端可供新绑定（请在 /acp-model 中启用）。"] : []),
+        "仅写入 ACP manifest（独立于原生 OMO 配置中的角色注册）；下一个 staged 运行时 / 重开 OMO 后生效；运行时会重新检查权限与执行模式。",
         "无系统指令通道时，角色说明放进首条用户消息。",
         "该说明不是权限限制。",
       ],
@@ -85,9 +93,13 @@ async function editNativeBinding(ctx, bindings, route) {
     }
   } while (action === "thinking" && !value);
   if (action === "select") {
+    if (!enabledBackends.length) {
+      ctx.ui.notify("没有已启用的 ACP 后端可供新绑定。", "warning");
+      return false;
+    }
     const backend = await pickList(ctx.ui, {
       title: `选择 ACP 后端 · ${route.name}`,
-      items: Object.keys(bindings.roles).sort().map((name) => ({ value: name, label: name })),
+      items: enabledBackends.map((name) => ({ value: name, label: name })),
     });
     if (!backend) return false;
     ctx.ui.notify("正在探测 ACP 会话；不会发送模型请求。", "info");
@@ -117,9 +129,9 @@ async function editNativeBinding(ctx, bindings, route) {
   const thinking = value?.reasoning ? `${value.reasoning}（显式覆盖）` : adapterDefault;
   const next = value ? `${value.backend} · ${value.model ?? adapterDefault}\nACP Thinking：${thinking}` : "未绑定";
   if (!await ctx.ui.confirm(`更新 ${route.name} 的 ACP 绑定？`,
-    `${next}\n只修改绑定清单；重开 OMO 后生效。角色说明可能以普通用户消息前缀传递，不能作为权限约束。`)) return false;
+    `${next}\n只写入 ACP manifest（独立于原生 OMO 配置中的角色注册）；下一个 staged 运行时 / 重开 OMO 后生效。角色说明可能以普通用户消息前缀传递，不能作为权限约束。`)) return false;
   await manageRoutes(ctx, { action: "set", ...target, field: "acpBinding", value, confirm: true });
-  ctx.ui.notify(`已更新 ${route.name} 的 ACP 绑定；重开 OMO 后生效。`, "info");
+  ctx.ui.notify(`已更新 ${route.name} 的 ACP 绑定；下一个 staged 运行时 / 重开 OMO 后生效。`, "info");
   return true;
 }
 
@@ -137,9 +149,11 @@ async function editExternal(ctx, bindings, route) {
       title: `外接子代理 · ${route.name}`,
       items,
       details: [
+        `开关  ${route.enabled === false ? "已禁用（fail-closed；可在 /acp-model 中启用）" : "已启用（可在 /acp-model 中切换）"}`,
         `设置  ${route.managedModel ?? "适配器默认"}  ·  ${!route.managed || probe && !supportsModelOverride ? "只读" : "托管"}`,
         `选中  ${health?.model?.selected ?? "未确认"}`,
         `状态  ${health?.status ?? "未探测"}${health?.backend ? `  ·  ${health.backend}` : ""}`,
+        "仅保存至 ACP manifest（独立于原生 OMO 配置中的角色注册）；下一个 staged 运行时 / 重开 OMO 后生效。",
       ],
     });
     if (!action) return false;
@@ -151,16 +165,17 @@ async function editExternal(ctx, bindings, route) {
     const model = action === "reset" ? null : await pickModel(ctx.ui, models, `ACP · ${route.name}`, "");
     if (model === undefined || model === route.managedModel) continue;
     if (!await ctx.ui.confirm(`更新 ${route.name} 的 ACP 模型？`,
-      `${route.managedModel ?? "适配器默认"} → ${model ?? "适配器默认"}\n只写绑定清单；新启动的 staged OMO 才使用新值。`)) continue;
+      `${route.managedModel ?? "适配器默认"} → ${model ?? "适配器默认"}\n只写 ACP manifest（独立于原生 OMO 角色注册）；下一个 staged 运行时 / 重启 OMO 后使用。`)) continue;
     await setExternalModel(ctx, bindings, route.name, model);
-    ctx.ui.notify(`已保存 ${route.name} 的 ACP 模型；重启 staged OMO 后使用。`, "info");
+    ctx.ui.notify(`已保存 ${route.name} 的 ACP 模型；下一个 staged 运行时 / 重启 OMO 后使用。`, "info");
     return true;
   }
 }
 
 async function chooseNativeEdit(ctx, route, details, args, bindings) {
+  const hasEnabledAcp = Object.keys(bindings.roles).some((role) => isExternalEnabled(bindings, role));
   for (;;) {
-    const field = await pickRouteAction(ctx.ui, route, details, followsParent(route), Object.keys(bindings.roles).length > 0);
+    const field = await pickRouteAction(ctx.ui, route, details, followsParent(route), hasEnabledAcp);
     if (!field) return;
     if (field === "acpBinding") return { field };
     if (field === "description") {

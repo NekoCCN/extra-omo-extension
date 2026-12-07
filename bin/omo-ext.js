@@ -8,7 +8,7 @@ import { formatReceipt } from "../extensions/shared/cli-format.js";
 import { runExtensionCommand } from "../extensions/shared/rpc-client.js";
 
 const targets = {
-  "acp-health": "external-subagents/health-command.js",
+  "acp-model": "acpagent/index.js",
   "actions": "sidebar-density/index.js",
   "agent-detail": "agent-detail-style/index.js",
   "auto-compact": "auto-compact/index.js",

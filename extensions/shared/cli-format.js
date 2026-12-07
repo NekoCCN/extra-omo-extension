@@ -12,7 +12,7 @@ const titles = {
   mode: "Session mode",
   "auto-compact": "Auto-compact",
   "subagent-model": "Subagent models",
-  "acp-health": "ACP health",
+  "acp-model": "ACP models",
   "agent-detail": "Agent status",
   actions: "Sidebar actions",
   background: "Background activity",
@@ -40,14 +40,75 @@ function health(item) {
   ];
 }
 
+function acpModels(result) {
+  if (result.agents) {
+    if (!result.agents.length) return [line("No external ACP roles configured.")];
+    return [
+      ...result.agents.map((agent) => {
+        const bindings = [
+          ...(agent.boundRoles?.length ? [`roles: ${agent.boundRoles.join(", ")}`] : []),
+          ...(agent.boundCategories?.length ? [`categories: ${agent.boundCategories.join(", ")}`] : []),
+        ];
+        return line(
+          agent.role,
+          ...(Object.hasOwn(agent, "enabled") ? [agent.enabled ? "enabled" : "disabled"] : []),
+          agent.managedModel ?? "adapter default",
+          ...(Object.hasOwn(agent, "managed") ? [agent.managed ? "managed" : "read only"] : []),
+          ...bindings,
+        );
+      }),
+      line("Scope: manifest (separate from native OMO role registration) · next staged runtime / restart required"),
+    ];
+  }
+  if (result.roles) {
+    if (!result.roles.length) return [line("No enabled external ACP backends configured.")];
+    return result.roles.flatMap((entry, index) => [
+      ...(index ? [""] : []),
+      line(entry.role, entry.status, entry.selected ?? "unselected", `${entry.models.length} advertised`),
+      ...(entry.status !== "ready" ? [field("Auth", entry.auth), ...(entry.errorCode || entry.error ? [field("Error", entry.errorCode ?? entry.error)] : [])] : []),
+      ...(entry.models.length ? [field("Models", entry.models.map(({ id }) => id).join(", "))] : []),
+    ]);
+  }
+  if (result.health) {
+    return [
+      ...(Object.hasOwn(result, "enabled") ? [field("Enabled", result.enabled)] : []),
+      ...(Object.hasOwn(result, "managed") ? [field("Managed", result.managed)] : []),
+      ...health(result.health),
+    ];
+  }
+  if (Array.isArray(result.models)) {
+    return [
+      field("Role", result.role),
+      ...(Object.hasOwn(result, "enabled") ? [field("Enabled", result.enabled)] : []),
+      ...(Object.hasOwn(result, "managed") ? [field("Managed", result.managed)] : []),
+      field("Status", result.status),
+      field("Configured", result.configured),
+      field("Selected", result.selected),
+      field("Models", result.models.length ? result.models.map(({ id }) => id).join(", ") : "none"),
+      ...(result.reasoning?.length ? [field("Reasoning", result.reasoning.map(({ id }) => id).join(", "))] : []),
+    ];
+  }
+  return [
+    field("Role", result.role),
+    ...(Object.hasOwn(result, "enabled") ? [field("Enabled", result.enabled)] : []),
+    ...(Object.hasOwn(result, "managedModel") || Object.hasOwn(result, "managed")
+      ? [field("Managed model", result.managedModel ?? "adapter default")]
+      : []),
+    field("Scope", "manifest (separate from native OMO role registration)"),
+    line(result.changed ? "Saved to manifest · next staged runtime / restart required" : "No change"),
+  ];
+}
+
 function subagents(result) {
   const binding = (item) => item.acpBinding
-    ? `ACP ${item.acpBinding.backend} / ${item.acpBinding.model ?? "adapter default"}` : "ACP unassigned";
+    ? `ACP ${item.acpBinding.backend}${item.acpBackendEnabled === false ? " (disabled)" : ""} / ${item.acpBinding.model ?? "adapter default"}`
+    : "ACP unassigned";
   const savedThinking = (binding) => field("ACP Thinking (saved)",
     binding ? binding.reasoning ?? "adapter default" : "not bound");
   if (result.routes) {
     return result.routes.length ? result.routes.map((route) => route.kind === "external"
-      ? line("ACP", route.name, route.managedModel ?? "adapter default", route.managed ? "managed" : "read only")
+      ? line("ACP", route.name, ...(Object.hasOwn(route, "enabled") ? [route.enabled ? "enabled" : "disabled"] : []),
+        route.managedModel ?? "adapter default", route.managed ? "managed" : "read only")
       : line(route.section === "categories" ? "Category" : "Role", route.name,
         ...(route.acpBinding ? [binding(route), ...(route.acpBinding.reasoning ? [`Thinking ${route.acpBinding.reasoning}`] : []),
           `native ${route.nativeFollowsParent ? "follows parent" : route.primary ?? "unresolved"}`, route.status, "next staged runtime"]
@@ -83,8 +144,13 @@ function subagents(result) {
   }
   return [field("Route", result.name), field("Type", result.kind === "native" && result.section
     ? result.section === "categories" ? "Category" : "Role" : result.kind),
-    ...(result.kind === "external" ? [field("Configured", result.managedModel ?? "adapter default"), field("Managed", result.managed)]
+    ...(result.kind === "external" ? [
+      ...(Object.hasOwn(result, "enabled") ? [field("Enabled", result.enabled)] : []),
+      field("Configured", result.managedModel ?? "adapter default"),
+      field("Managed", result.managed),
+    ]
       : [...(result.acpBinding ? [field("Model", binding(result)),
+          ...(result.acpBackendEnabled === false ? [field("ACP backend", "disabled")] : []),
           field("Native model (after clearing)", result.nativeFollowsParent || result.followsParent ? "follows parent" : result.primary),
           result.acpBinding.reasoning ? savedThinking(result.acpBinding) : field("Thinking", "n/a (bound to ACP)"),
           ...(result.reasoning ? [field("Native thinking (after clearing)", result.reasoning)] : []),
@@ -104,10 +170,7 @@ export function formatReceipt(receipt) {
       break;
     case "auto-compact": rows = compaction(result); break;
     case "subagent-model": rows = subagents(result); break;
-    case "acp-health":
-      rows = result.results.length ? result.results.flatMap((item, index) => [...(index ? [""] : []), ...health(item)])
-        : [line("No external ACP roles configured.")];
-      break;
+    case "acp-model": rows = acpModels(result); break;
     case "agent-detail":
       rows = result.taskId ? [field("Task", result.taskId), field("Status", result.status), field("Scope", result.scope)]
         : [line(result.reason)];

@@ -329,3 +329,75 @@ test("RPC clears stale ACP Thinking without verifying an unavailable route, but 
     expect((await set({ ...savedModel, model: "default-model", reasoning: null })).error.code).toBe("incompatible_route");
     expect((await set({ ...savedModel, reasoning: null })).result.acpBinding).toEqual(savedModel);
   }, { category: { permission: { bash: "deny" } }, acpUnavailable: true }));
+
+test("subagent-model RPC exposes disabled backend state, rejects new disabled bindings, and clears existing references", () =>
+  fixture(async ({ run, manifest }) => {
+    const contents = JSON.parse(await readFile(manifest, "utf8"));
+    contents.roleBindings = { "delivery-worker": { backend: "external-disabled", model: "model-one", reasoning: "low" } };
+    contents.categoryBindings = { "built-in": { backend: "external-disabled", model: null } };
+    await writeFile(manifest, JSON.stringify(contents));
+
+    const list = (await run({ action: "list" })).result.routes;
+    expect(list.find((r) => r.kind === "external" && r.name === "external-disabled")).toMatchObject({ enabled: false });
+    expect(list.find((r) => r.kind === "external" && r.name === "external-test")).toMatchObject({ enabled: true });
+    expect(list.find((r) => r.section === "agents" && r.name === "delivery-worker")).toMatchObject({
+      acpBinding: { backend: "external-disabled", model: "model-one", reasoning: "low" },
+      acpBackendEnabled: false,
+    });
+    expect(await run({ action: "show", kind: "external", name: "external-disabled" })).toMatchObject({
+      result: { kind: "external", name: "external-disabled", enabled: false },
+    });
+    expect(await run({ action: "show", kind: "native", section: "categories", name: "built-in" })).toMatchObject({
+      result: { acpBackendEnabled: false },
+    });
+
+    const beforeReject = await readFile(manifest, "utf8");
+    const rejected = await run({
+      action: "set", kind: "native", section: "agents", name: "technical-lead",
+      field: "acpBinding", value: { backend: "external-disabled", model: null }, confirm: true,
+    });
+    expect(rejected.error.code).toBe("external_backend_disabled");
+    expect(await readFile(manifest, "utf8")).toBe(beforeReject);
+
+    const clearedThinking = await run({
+      action: "set", ...target, field: "acpBinding",
+      value: { backend: "external-disabled", model: "model-one", reasoning: null }, confirm: true,
+    });
+    expect(clearedThinking.result.acpBinding).toEqual({ backend: "external-disabled", model: "model-one" });
+
+    const clearedBinding = await run({ action: "set", ...target, field: "acpBinding", value: null, confirm: true });
+    expect(clearedBinding.result).toMatchObject({ changed: true, acpBinding: null });
+    expect(JSON.parse(await readFile(manifest, "utf8")).roleBindings).toEqual({});
+  }, { extraRoles: { "external-disabled": true }, disabledBackends: { "external-disabled": true } }));
+
+test("subagent-model TUI shows disabled state and excludes disabled backends from new binding choices", () =>
+  fixture(async ({ runTui }) => {
+    const viewExternal = await runTui("external-disabled-view");
+    const routeList = viewExternal.menus[0];
+    expect(routeList.items.find((i) => i.value?.kind === "external" && i.value?.name === "external-disabled").label).toContain("已禁用");
+    expect(routeList.items.find((i) => i.value?.kind === "external" && i.value?.name === "external-test").label).toContain("已启用");
+    const externalMenu = viewExternal.menus[1];
+    expect(externalMenu.details.join("\n")).toContain("已禁用");
+
+    const exclude = await runTui("acp-disabled-exclude");
+    const backendPicker = exclude.menus.find((m) => m.title.startsWith("选择 ACP 后端"));
+    expect(backendPicker.items.map((i) => i.value)).toEqual(["external-test"]);
+  }, { extraRoles: { "external-disabled": true }, disabledBackends: { "external-disabled": true } }));
+
+test("subagent-model TUI preserves inspect and clear when all ACP backends are disabled", () =>
+  fixture(async ({ runTui, manifest }) => {
+    const contents = JSON.parse(await readFile(manifest, "utf8"));
+    contents.roleBindings = { "delivery-worker": { backend: "external-test", model: "model-one", reasoning: "low" } };
+    await writeFile(manifest, JSON.stringify(contents));
+
+    const result = await runTui("acp-disabled-clear");
+    expect(result.routeActions[0]).toEqual({ name: "delivery-worker", hasAcpBackends: false, hasBinding: true });
+    const routeList = result.menus[0];
+    expect(routeList.items.find((i) => i.value?.section === "agents" && i.value?.name === "delivery-worker").label)
+      .toContain("(已禁用)");
+    const bindingMenu = result.menus.find((m) => m.title.startsWith("ACP 绑定"));
+    expect(bindingMenu.items.map((i) => i.value)).toEqual(["clearThinking", "clear"]);
+    expect(bindingMenu.details.join("\n")).toContain("已禁用");
+    expect(result.confirms).toBe(1);
+    expect(JSON.parse(await readFile(manifest, "utf8")).roleBindings).toEqual({});
+  }, { disabledBackends: { "external-test": true } }));

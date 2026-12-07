@@ -108,7 +108,7 @@ export function validateCategoryBindings(bindings, roles) {
 
 export function loadExternalManifest(env) {
   const path = env.OMO_EXTERNAL_SUBAGENTS_MANIFEST;
-  if (path === undefined) return { roles: {}, managedModels: {}, roleBindings: {}, categoryBindings: {} };
+  if (path === undefined) return { roles: {}, managedModels: {}, roleBindings: {}, categoryBindings: {}, disabledBackends: {} };
   if (!isAbsolute(path)) throw new Error("External subagent manifest path must be absolute");
   const source = readFileSync(path, "utf8");
   const manifest = JSON.parse(source);
@@ -131,7 +131,13 @@ export function loadExternalManifest(env) {
     ? validateRoleBindings(manifest.roleBindings, manifest.roles) : {};
   const categoryBindings = Object.hasOwn(manifest, "categoryBindings")
     ? validateCategoryBindings(manifest.categoryBindings, manifest.roles) : {};
-  return { path, source, roles: manifest.roles, managedModels, roleBindings, categoryBindings };
+  const disabledBackends = Object.hasOwn(manifest, "disabledBackends") ? manifest.disabledBackends : {};
+  if (!disabledBackends || typeof disabledBackends !== "object" || Array.isArray(disabledBackends) ||
+      Object.entries(disabledBackends).some(([role, disabled]) =>
+        !Object.hasOwn(manifest.roles, role) || disabled !== true)) {
+    throw new Error("Disabled backends require mapped roles with true values");
+  }
+  return { path, source, roles: manifest.roles, managedModels, roleBindings, categoryBindings, disabledBackends };
 }
 
 export function loadManifest(env) {
@@ -192,16 +198,20 @@ function checkExecutionScope(role, request, agents, config, label) {
     return "External adapters cannot enforce native permissions";
   }
 }
-function checkRole(role, request, agents, config, modules, manifestError) {
+function isBackendDisabled(disabledBackends, backend) {
+  return Object.hasOwn(disabledBackends ?? {}, backend) && disabledBackends[backend] === true;
+}
+function checkRole(role, request, agents, config, modules, manifestError, disabledBackends) {
   if (!rolePattern.test(role)) return "Invalid external subagent role";
   if (manifestError) return `External subagent manifest unavailable: ${manifestError.message}`;
   if (!Object.hasOwn(config.agents ?? {}, role) || !Object.hasOwn(agents, role) || agents[role].disable === true ||
       config.agents[role].disable === true) return `External subagent ${role} is not explicitly enabled`;
   if (!Object.hasOwn(modules, role)) return `External subagent ${role} has no adapter`;
+  if (isBackendDisabled(disabledBackends, role)) return `External subagent backend ${role} is disabled`;
   if (request.model !== undefined) return "External subagents do not accept an explicit model";
   return checkExecutionScope(role, request, agents, config, "External subagents");
 }
-function checkBoundRole(role, request, agents, config, modules, binding) {
+function checkBoundRole(role, request, agents, config, modules, binding, disabledBackends) {
   if (!validBoundTargetName(role)) return "Invalid bound subagent role";
   // The manifest binding plus the loaded agent registry are the opt-in:
   // stock synthesized agents need no config.agents entry. A present
@@ -209,14 +219,16 @@ function checkBoundRole(role, request, agents, config, modules, binding) {
   if (!Object.hasOwn(agents, role) || agents[role].disable === true ||
       config.agents?.[role]?.disable === true) return `Subagent ${role} is not explicitly enabled`;
   if (!binding || !Object.hasOwn(modules, binding.backend)) return `Bound subagent ${role} backend has no adapter`;
+  if (isBackendDisabled(disabledBackends, binding.backend)) return `Bound subagent ${role} backend ${binding.backend} is disabled`;
   if (request.model !== undefined) return "Bound subagents do not accept an explicit model";
   return checkExecutionScope(role, request, agents, config, "Bound subagents");
 }
-function checkBoundCategory(category, request, config, modules, binding) {
+function checkBoundCategory(category, request, config, modules, binding, disabledBackends) {
   if (!validBoundTargetName(category)) return "Invalid bound subagent category";
   const configured = Object.hasOwn(config.categories ?? {}, category) ? config.categories[category] : undefined;
   if (configured?.disable === true) return `Subagent category ${category} is not explicitly enabled`;
   if (!binding || !Object.hasOwn(modules, binding.backend)) return `Bound subagent category ${category} backend has no adapter`;
+  if (isBackendDisabled(disabledBackends, binding.backend)) return `Bound subagent category ${category} backend ${binding.backend} is disabled`;
   if (request.model !== undefined) return "Bound categories do not accept an explicit model";
   // A built-in category needs no config entry. The native category metadata
   // lookup checks that it exists; no synthetic agent config is needed.
@@ -246,9 +258,10 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
   let managedModels = {};
   let roleBindings = {};
   let categoryBindings = {};
+  let disabledBackends = {};
   let manifestError;
   try {
-    ({ roles: modules, managedModels, roleBindings, categoryBindings } = loadExternalManifest(env));
+    ({ roles: modules, managedModels, roleBindings, categoryBindings, disabledBackends } = loadExternalManifest(env));
   } catch (error) {
     manifestError = error instanceof Error ? error : new Error(String(error));
   }
@@ -284,15 +297,15 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
     if (bound && boundCategory) throw new Error("External task route and agent type do not match");
     if (boundCategory) {
       if (spec.model !== `${prefix}${boundCategory.backend}`) throw new Error("External task route and category do not match");
-      const error = checkBoundCategory(canonical(category), {}, config(), modules, boundCategory);
+      const error = checkBoundCategory(canonical(category), {}, config(), modules, boundCategory, disabledBackends);
       if (error) throw new Error(error);
     } else {
       const routed = routedRole(role);
       if (!routed && !reserved(spec.model)) return false;
       if (!routed || spec.model !== `${prefix}${bound?.backend ?? role}`) throw new Error("External task route and agent type do not match");
       const error = bound
-        ? checkBoundRole(role, {}, agents, config(), modules, bound)
-        : checkRole(role, {}, agents, config(), modules, manifestError);
+        ? checkBoundRole(role, {}, agents, config(), modules, bound, disabledBackends)
+        : checkRole(role, {}, agents, config(), modules, manifestError, disabledBackends);
       if (error) throw new Error(error);
     }
     if (spec.toolAllowlist !== undefined || spec.toolDenylist !== undefined ||
@@ -340,7 +353,7 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
         const bound = boundCategoryBinding(request.category);
         const name = canonical(request.category);
         const effectiveConfig = currentConfig ?? config();
-        const error = checkBoundCategory(name, request, effectiveConfig, modules, bound);
+        const error = checkBoundCategory(name, request, effectiveConfig, modules, bound, disabledBackends);
         if (error) return failure(error);
         // Preferred (staged) path: validate existence and prompt-append
         // via the extracted native category helper without calling the
@@ -399,8 +412,8 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
         const bound = boundBinding(role);
         const effectiveConfig = currentConfig ?? config();
         const error = bound
-          ? checkBoundRole(role, request, agents, effectiveConfig, modules, bound)
-          : checkRole(role, request, agents, effectiveConfig, modules, manifestError);
+          ? checkBoundRole(role, request, agents, effectiveConfig, modules, bound, disabledBackends)
+          : checkRole(role, request, agents, effectiveConfig, modules, manifestError, disabledBackends);
         if (error) return failure(error);
         const result = resolve(role, `${prefix}${bound?.backend ?? role}`);
         return result.kind === "resolved" ? { kind: "resolved", plan: { ...toPlan(result), agentExecutionMode: "in-process" } }

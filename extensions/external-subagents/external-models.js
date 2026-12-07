@@ -17,6 +17,12 @@ export function getExternalBindings(ctx) {
   }
 }
 
+export function isExternalEnabled(bindings, role) {
+  return typeof role === "string" &&
+    Object.hasOwn(bindings?.roles ?? {}, role) &&
+    !(Object.hasOwn(bindings?.disabledBackends ?? {}, role) && bindings.disabledBackends[role] === true);
+}
+
 export function describeExternal(bindings, role) {
   if (!Object.hasOwn(bindings.roles, role)) {
     throw new CommandError("unknown_role", "The external role is not bound in the configured manifest.");
@@ -25,6 +31,7 @@ export function describeExternal(bindings, role) {
     kind: "external", name: role, source: "manifest",
     managed: Object.hasOwn(bindings.managedModels, role),
     managedModel: bindings.managedModels[role] ?? null,
+    enabled: isExternalEnabled(bindings, role),
   };
 }
 
@@ -40,6 +47,16 @@ export async function probeRoleBinding(ctx, bindings, binding) {
   if (!validRoleBinding(binding, bindings.roles)) throw invalidBinding();
   return checkAdapter({ role: binding.backend, modulePath: bindings.roles[binding.backend], cwd: ctx.cwd,
     modelOverride: binding.model ?? undefined, reasoningOverride: Object.hasOwn(binding, "reasoning") ? binding.reasoning ?? undefined : undefined });
+}
+
+export async function setExternalEnabled(ctx, bindings, role, enabled) {
+  const current = describeExternal(bindings, role);
+  if (typeof enabled !== "boolean") {
+    throw new CommandError("invalid_arguments", "Provide a boolean enabled state.");
+  }
+  if (current.enabled === enabled) return { ...current, changed: false, scope: eventScope };
+  await writeManifest(ctx, bindings, ["disabledBackends", role], enabled ? undefined : true);
+  return { ...current, enabled, changed: true, scope: eventScope };
 }
 
 export async function setExternalModel(ctx, bindings, role, model) {
@@ -113,6 +130,9 @@ export async function setNativeBinding(ctx, bindings, section, name, binding) {
   }
   // Dropping an override must work even when the saved backend is unavailable.
   const clearingReasoning = sameModel && current.reasoning !== undefined && normalized.reasoning === undefined;
+  if (normalized !== null && !clearingReasoning && !isExternalEnabled(bindings, normalized.backend)) {
+    throw new CommandError("external_backend_disabled", "The external backend is disabled; no configuration was changed.");
+  }
   if (normalized !== null && normalized.model !== null && !clearingReasoning) await confirmBinding(ctx, bindings, normalized);
   await writeManifest(ctx, bindings, [key, name], normalized ?? undefined);
   return { kind: "native", section, name, acpBinding: normalized, changed: true, scope: eventScope };

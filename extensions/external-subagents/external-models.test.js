@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as externalModels from "./external-models.js";
-const { getExternalBindings, setExternalModel } = externalModels;
+const { describeExternal, getExternalBindings, isExternalEnabled, setExternalEnabled, setExternalModel } = externalModels;
 
 async function fixture(check, supportsReasoningOverride = false) {
   const cwd = await mkdtemp(join(tmpdir(), "external-models-"));
@@ -202,3 +202,165 @@ test("binding preflight rejects Thinking without opt-in but preserves an ordinar
     ...original, roleBindings: { "delivery-worker": legacy },
   });
 }));
+
+test("setExternalEnabled persists disabledBackends as true-only, removes keys on enable, and reports enabled state", () => fixture(async ({ ctx, path, original }) => {
+  const withReadOnly = {
+    ...original,
+    roles: { ...original.roles, "external-readonly": original.roles["external-test"] },
+  };
+  await writeFile(path, JSON.stringify(withReadOnly, null, 2) + "\n");
+
+  let bindings = getExternalBindings(ctx);
+  expect(bindings.disabledBackends).toEqual({});
+  expect(isExternalEnabled(bindings, "external-test")).toBe(true);
+  expect(isExternalEnabled(bindings, "external-readonly")).toBe(true);
+  expect(isExternalEnabled(bindings, "external-unknown")).toBe(false);
+  expect(describeExternal(bindings, "external-test")).toMatchObject({
+    kind: "external", name: "external-test", managed: true, managedModel: null, enabled: true,
+  });
+  expect(describeExternal(bindings, "external-readonly")).toMatchObject({
+    kind: "external", name: "external-readonly", managed: false, managedModel: null, enabled: true,
+  });
+  let unknownError;
+  try {
+    describeExternal(bindings, "external-unknown");
+  } catch (error) {
+    unknownError = error;
+  }
+  expect(unknownError).toMatchObject({ code: "unknown_role" });
+
+  // No-op enable does not rewrite the manifest.
+  const initialRaw = await readFile(path, "utf8");
+  expect(await setExternalEnabled(ctx, bindings, "external-test", true)).toMatchObject({
+    name: "external-test", enabled: true, changed: false, scope: "next_staged_runtime",
+  });
+  expect(await readFile(path, "utf8")).toBe(initialRaw);
+
+  // Disable both a managed and a read-only backend.
+  expect(await setExternalEnabled(ctx, bindings, "external-test", false)).toMatchObject({
+    name: "external-test", enabled: false, changed: true, scope: "next_staged_runtime",
+  });
+  bindings = getExternalBindings(ctx);
+  expect(await setExternalEnabled(ctx, bindings, "external-readonly", false)).toMatchObject({
+    name: "external-readonly", enabled: false, changed: true, scope: "next_staged_runtime",
+  });
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+    ...withReadOnly,
+    disabledBackends: { "external-test": true, "external-readonly": true },
+  });
+
+  bindings = getExternalBindings(ctx);
+  expect(bindings.disabledBackends).toEqual({ "external-test": true, "external-readonly": true });
+  expect(isExternalEnabled(bindings, "external-test")).toBe(false);
+  expect(describeExternal(bindings, "external-test").enabled).toBe(false);
+  expect(await setExternalEnabled(ctx, bindings, "external-test", false)).toMatchObject({
+    name: "external-test", enabled: false, changed: false, scope: "next_staged_runtime",
+  });
+
+  // Re-enabling removes the role key instead of storing false.
+  expect(await setExternalEnabled(ctx, bindings, "external-test", true)).toMatchObject({
+    name: "external-test", enabled: true, changed: true, scope: "next_staged_runtime",
+  });
+  const afterEnable = JSON.parse(await readFile(path, "utf8"));
+  expect(afterEnable).toEqual({
+    ...withReadOnly,
+    disabledBackends: { "external-readonly": true },
+  });
+  expect(Object.hasOwn(afterEnable.disabledBackends, "external-test")).toBe(false);
+
+  bindings = getExternalBindings(ctx);
+  expect(isExternalEnabled(bindings, "external-test")).toBe(true);
+  expect(isExternalEnabled(bindings, "external-readonly")).toBe(false);
+  expect(describeExternal(bindings, "external-test").enabled).toBe(true);
+
+  // Rejects unknown roles, non-boolean states, locks, and stale manifests without modifying the file.
+  const beforeErrors = await readFile(path, "utf8");
+  await expect(setExternalEnabled(ctx, bindings, "external-unknown", false)).rejects.toMatchObject({ code: "unknown_role" });
+  for (const invalid of ["false", 0, null, undefined]) {
+    await expect(setExternalEnabled(ctx, bindings, "external-readonly", invalid)).rejects.toMatchObject({ code: "invalid_arguments" });
+  }
+  await writeFile(`${path}.omo-ext.lock`, "");
+  await expect(setExternalEnabled(ctx, bindings, "external-readonly", true)).rejects.toMatchObject({ code: "config_busy" });
+  await rm(`${path}.omo-ext.lock`);
+  expect(await readFile(path, "utf8")).toBe(beforeErrors);
+
+  const staleBindings = bindings;
+  const newer = JSON.stringify({ ...afterEnable, other: { preserve: "newer" } });
+  await writeFile(path, newer);
+  await expect(setExternalEnabled(ctx, staleBindings, "external-readonly", true)).rejects.toMatchObject({ code: "config_changed" });
+  expect(await readFile(path, "utf8")).toBe(newer);
+}));
+
+test("disabled roles retain health/model observation and clear/inspect paths while rejecting new bindings", () => fixture(async ({ ctx, path, original }) => {
+  const savedRole = { backend: "external-test", model: "accepted", reasoning: "high" };
+  const savedCategory = { backend: "external-test", model: null };
+  const initial = {
+    ...original,
+    roles: { ...original.roles, "external-enabled": original.roles["external-test"] },
+    managedModels: { "external-test": "accepted" },
+    roleBindings: { "delivery-worker": savedRole },
+    categoryBindings: { "deep-low": savedCategory },
+    disabledBackends: { "external-test": true },
+  };
+  await writeFile(path, JSON.stringify(initial, null, 2) + "\n");
+
+  let bindings = getExternalBindings(ctx);
+  // Health/model observation and binding inspection stay available for disabled backends.
+  expect(await externalModels.probeExternal(ctx, bindings, "external-test")).toMatchObject({
+    name: "external-test",
+    enabled: false,
+    managed: true,
+    managedModel: "accepted",
+    supportsModelOverride: true,
+    health: { status: "ready", model: { selected: "accepted", choices: [{ id: "accepted" }] } },
+  });
+  expect(await externalModels.probeRoleBinding(ctx, bindings, savedRole)).toMatchObject({
+    supportsModelOverride: true,
+    supportsReasoningOverride: true,
+    health: { status: "ready", model: { selected: "accepted" }, reasoning: { selected: "high" } },
+  });
+  expect(await externalModels.probeRoleBinding(ctx, bindings, savedCategory)).toMatchObject({
+    supportsModelOverride: true,
+    health: { status: "ready" },
+  });
+
+  // Rejects new or modified bindings targeting a disabled backend (including null model).
+  const beforeRejects = await readFile(path, "utf8");
+  for (const [section, name, candidate] of [
+    ["agents", "new-worker", { backend: "external-test", model: null }],
+    ["agents", "new-worker", { backend: "external-test", model: "accepted" }],
+    ["categories", "new-category", { backend: "external-test", model: null }],
+    ["categories", "deep-low", { backend: "external-test", model: "accepted" }],
+    ["agents", "delivery-worker", { backend: "external-test", model: null }],
+    ["agents", "delivery-worker", { backend: "external-test", model: "accepted", reasoning: "low" }],
+  ]) {
+    await expect(externalModels.setNativeBinding(ctx, bindings, section, name, candidate))
+      .rejects.toMatchObject({ code: "external_backend_disabled" });
+  }
+  expect(await readFile(path, "utf8")).toBe(beforeRejects);
+
+  // Preserves no-op read/check, clearing Thinking override, clearing entire bindings, and switching to an enabled backend.
+  expect(await externalModels.setNativeBinding(ctx, bindings, "agents", "delivery-worker", savedRole))
+    .toMatchObject({ acpBinding: savedRole, changed: false });
+  expect(await externalModels.setNativeBinding(ctx, bindings, "agents", "delivery-worker", { ...savedRole, reasoning: null }))
+    .toMatchObject({ acpBinding: { backend: "external-test", model: "accepted" }, changed: true });
+
+  bindings = getExternalBindings(ctx);
+  expect(await externalModels.setRoleBinding(ctx, bindings, "delivery-worker", null))
+    .toMatchObject({ acpBinding: null, changed: true });
+
+  bindings = getExternalBindings(ctx);
+  expect(await externalModels.setNativeBinding(ctx, bindings, "categories", "deep-low", null))
+    .toMatchObject({ acpBinding: null, changed: true });
+
+  bindings = getExternalBindings(ctx);
+  const enabledBinding = { backend: "external-enabled", model: null };
+  expect(await externalModels.setNativeBinding(ctx, bindings, "categories", "deep-low", enabledBinding))
+    .toMatchObject({ acpBinding: enabledBinding, changed: true });
+
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+    ...initial,
+    roleBindings: {},
+    categoryBindings: { "deep-low": enabledBinding },
+  });
+}, true));

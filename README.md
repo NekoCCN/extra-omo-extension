@@ -10,7 +10,7 @@ Extensions for [OmO Native](https://omo.dev/). Make the sidebar easier to scan, 
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-Restart OmO or run `/reload` in an idle session. This loads the seven extensions listed in [`package.json`](package.json). Use the ACP setup below if you want external agents.
+Restart OmO or run `/reload` in an idle session. This loads the eight extensions listed in [`package.json`](package.json). Use the ACP setup below if you want external agents.
 
 To load just one extension, add its path to the package entry in `settings.json`:
 
@@ -31,9 +31,10 @@ Earlier TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11
 
 | Extension | What you get |
 | --- | --- |
+| `acp-model` | Browse advertised ACP models, set direct-role defaults, enable/disable backends, and run preflight or confirmed verification. |
 | `agent-detail-style` | Open an **AGENTS** row and scroll its fixed-size popup. Fold long replies and tool groups separately. |
 | `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
-| `subagent-model` | Edit native routes and manage opted-in ACP role bindings with `/subagent-model`. |
+| `subagent-model` | Edit native routes and manage per-role/category ACP bindings and opted-in direct external defaults with `/subagent-model`. |
 | `auto-compact` | Check context usage with `/auto-compact` and choose when each model starts compacting. |
 | `planning-guide` | Switch the current session between OmO, Standard, and Bot with `/mode`; adds planning guidance in OmO mode. |
 | `prompts` | Manage reusable prompts and choose when enabled prompts are injected. |
@@ -60,14 +61,17 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 
 `stage.js` checks the package version and task bundle hash before copying. Use your stock `omo` binary to go back. The generic adapter starts with `permissionPolicy: "deny"`. Bring your own provider credentials and configuration.
 
-Add `/acp-health` when you need to check an adapter. It doesn't send a model prompt unless you pass `--verify`:
+Use `/acp-model` (included in `package.json`) to manage ACP backends declared in your manifest and run diagnostics.
 
-```sh
-OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overlay/bin/omo.js \
-  --extension /absolute/path/to/extra-omo-extension/extensions/external-subagents/health-command.js
-```
+Key boundaries for `/acp-model` and `/subagent-model`:
 
-See the [ACP adapter guide](extensions/external-subagents/ACP-README.md) for backend examples, the [compatibility matrix](extensions/external-subagents/ACP-CAPABILITIES.md) for what each peer can do, and the [Native runner contract](extensions/external-subagents/NATIVE-CONTRACT.md) for integration details.
+- **Manifest enablement vs. native role registration:** Enabling or disabling a backend in `/acp-model` updates `disabledBackends` in the ACP manifest and is separate from native OmO role registration (`omo.json`). A disabled backend remains registered in the manifest, so direct external roles and bound native roles/categories fail closed instead of falling back to native routing; `/subagent-model` blocks new bindings to disabled backends while preserving inspection and clearing of existing bindings.
+- **Direct role defaults vs. per-role/category bindings:** `/acp-model` sets the default model (`managedModels`) for direct external roles (`external-*`), whereas explicit per-role (`roleBindings`) and per-category (`categoryBindings`) ACP bindings are managed separately in `/subagent-model`.
+- **Advertised models & scope:** Discovery and selection show only the model IDs currently advertised by each adapter during preflight, not every vendor model. ACP model management does not add models to OmO's startup/native model registry or change the main session's default model.
+- **Preflight vs. confirmed verification:** Listing, model discovery, and default health checks send no model prompt. Only explicit verification (`verify: true` with `confirm: true` in RPC/CLI, or confirming Verify in the TUI) sends one model prompt and may incur cost.
+- **Restart required:** Saved manifest edits (`set`, `enable`, `disable`, and ACP bindings) apply only in a newly started staged OmO runtime (restart OmO).
+
+See the [`/acp-model` reference](docs/interfaces.md#acp-model) for CLI/RPC examples and receipt details, the [ACP adapter guide](extensions/external-subagents/ACP-README.md) for backend examples, the [compatibility matrix](extensions/external-subagents/ACP-CAPABILITIES.md) for what each peer can do, and the [Native runner contract](extensions/external-subagents/NATIVE-CONTRACT.md) for integration details.
 
 Presets are available for Qoder CLI, Qoder CLI CN, and CodeBuddy Code (the terminal agent, not the WorkBuddy desktop client). These ACP v1 backends use their own login and do not advertise a system-prompt channel. Omit `prompt` on direct external roles; an explicitly bound role can send its persona as a labeled user-priority prefix instead. See [§4e](extensions/external-subagents/ACP-README.md#4e-ready-presets-for-qoder-cli-and-workbuddy--codebuddy-code) for setup.
 
@@ -81,6 +85,8 @@ no interactive TUI:
 node bin/omo-ext.js mode
 node bin/omo-ext.js auto-compact --data '{"action":"preview","percent":45}'
 node bin/omo-ext.js subagent-model --data '{"kind":"external"}' --json
+node bin/omo-ext.js acp-model --data '{"action":"list"}'
+node bin/omo-ext.js acp-model --data '{"action":"models"}' --json
 ```
 
 See the [interface reference](docs/interfaces.md) for all commands, machine

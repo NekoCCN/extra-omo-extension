@@ -12,7 +12,8 @@ const extension = new URL("./index.js", import.meta.url).href;
 const picker = new URL("./model-picker.js", import.meta.url).href;
 
 export async function fixture(check, { agent = {}, category = {}, task, status = "available", oldRuntime = false,
-  supportsReasoning = true, acpUnavailable = false, vendorDefault = false, rejectReasoning = null } = {}) {
+  supportsReasoning = true, acpUnavailable = false, vendorDefault = false, rejectReasoning = null,
+  extraRoles = {}, disabledBackends } = {}) {
   const root = await mkdtemp(join(tmpdir(), "role-management-"));
   try {
     const manifest = join(root, "manifest.json");
@@ -57,8 +58,13 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
             selected:accepted ? reasoningOverride : choices[0].id,
             match:reasoningOverride == null ? "not_configured" : advertised ? "advertised" : "not_advertised",choices}} : {})};
       }`);
-    await writeFile(manifest, JSON.stringify({ version: 1, roles: { "external-test": adapter },
-      managedModels: { "external-test": "backend-override" } }));
+    const roles = { "external-test": adapter, ...Object.fromEntries(Object.keys(extraRoles).map((name) => [name, adapter])) };
+    await writeFile(manifest, JSON.stringify({
+      version: 1,
+      roles,
+      managedModels: { "external-test": "backend-override" },
+      ...(disabledBackends ? { disabledBackends } : {}),
+    }));
     const run = async (input) => {
       const code = `${oldRuntime ? `import {mock} from "bun:test";
         const actual = await import(${JSON.stringify(externalModels)});
@@ -84,23 +90,33 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
     const runTui = async (mode = "create") => {
       const code = `import {mock} from "bun:test";
         let step = 0, actions = 0, confirms = 0;
-        const picked = [], menus = [], confirmations = [], mode = ${JSON.stringify(mode)};
+        const picked = [], menus = [], confirmations = [], routeActions = [], mode = ${JSON.stringify(mode)};
         mock.module(${JSON.stringify(picker)}, () => ({
           async pickList(ui, options) {
             step++;
-            if (mode.startsWith("acp-")) {
+            if (mode.startsWith("acp-") || mode === "external-disabled-view") {
               menus.push(options);
-              if (step === 1) return options.items.find(item =>
-                item.value?.name === "delivery-worker" && item.value.section === (mode === "acp-select" ? "agents" : "categories")).value;
+              if (step === 1) {
+                if (mode === "external-disabled-view") {
+                  return options.items.find(item => item.value?.kind === "external" && item.value?.name === "external-disabled")?.value;
+                }
+                return options.items.find(item =>
+                  item.value?.name === "delivery-worker" && item.value.section === (mode === "acp-select" || mode === "acp-disabled-exclude" || mode === "acp-disabled-clear" ? "agents" : "categories")).value;
+              }
+              if (mode === "external-disabled-view") return undefined;
               if (step === 2) {
                 const action = mode === "acp-clear-thinking" ? "clearThinking"
-                  : mode === "acp-select" || mode === "acp-default-model" ? "select" : "thinking";
+                  : mode === "acp-disabled-clear" ? "clear"
+                  : mode === "acp-select" || mode === "acp-default-model" || mode === "acp-disabled-exclude" ? "select" : "thinking";
                 return options.items.find(item => item.value === action)?.value;
               }
               if (mode === "acp-clear-after-failed-probe" && options.title.startsWith("ACP 绑定")) {
                 return options.items.find(item => item.value === "clearThinking")?.value;
               }
-              if (options.title.startsWith("选择 ACP 后端")) return options.items[0].value;
+              if (options.title.startsWith("选择 ACP 后端")) {
+                if (mode === "acp-disabled-exclude") return undefined;
+                return options.items[0].value;
+              }
               if (options.title.startsWith("选择 ACP 模型")) {
                 const model = mode === "acp-default-model" ? null : "model-one";
                 return options.items.find(item => item.value === model)?.value;
@@ -118,7 +134,10 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
             return options.items[0].value;
           },
           async pickModel(ui, models){picked.push(models); return undefined},
-          async pickRouteAction(){return actions++ === 0 ? mode.startsWith("acp-") ? "acpBinding" : "model" : undefined}
+          async pickRouteAction(_ui, route, _details, _followsParent, hasAcpBackends){
+            routeActions.push({ name: route.name, hasAcpBackends, hasBinding: Boolean(route.acpBinding) });
+            return actions++ === 0 ? mode.startsWith("acp-") ? "acpBinding" : "model" : undefined;
+          }
         }));
         const {default: register} = await import(${JSON.stringify(extension)});
         let handler; const notifications = [];
@@ -130,7 +149,7 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
             async confirm(title, message){confirms++;confirmations.push({title,message});return true},
             notify(message,type){notifications.push({message,type})}}};
         await handler("",ctx);
-        console.log(JSON.stringify({step,confirms,notifications,picked,menus,confirmations}));`;
+        console.log(JSON.stringify({step,confirms,notifications,picked,menus,confirmations,routeActions}));`;
       const { stdout } = await exec(process.execPath, ["-e", code], {
         env: { ...process.env, HOME: root, OMO_EXT_OMO: doctor, FIXTURE_MANIFEST: manifest },
       });

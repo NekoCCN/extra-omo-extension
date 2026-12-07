@@ -32,7 +32,7 @@ async function fixture(options = {}) {
   `);
   const manifest = join(root, "manifest.json");
   await writeFile(manifest, JSON.stringify({
-    version: 1, roles: { "external-test": adapter }, managedModels: options.managedModels, roleBindings: options.roleBindings, categoryBindings: options.categoryBindings,
+    version: 1, roles: { "external-test": adapter, ...options.extraRoles }, managedModels: options.managedModels, roleBindings: options.roleBindings, categoryBindings: options.categoryBindings, disabledBackends: options.disabledBackends,
   }));
   const native = {
     inProcess: () => ({
@@ -1209,9 +1209,130 @@ test("category binding validation mirrors role bindings and the manifest always 
   ]) {
     expect(() => validateCategoryBindings(bindings, roles)).toThrow();
   }
-  expect(loadExternalManifest({})).toMatchObject({ roles: {}, managedModels: {}, roleBindings: {}, categoryBindings: {} });
+  expect(loadExternalManifest({})).toMatchObject({ roles: {}, managedModels: {}, roleBindings: {}, categoryBindings: {}, disabledBackends: {} });
   const { manifest } = await categoryFixture();
   const loaded = loadExternalManifest({ OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest });
   expect(loaded.categoryBindings).toEqual({ "deep-low": { backend: "external-test", model: null } });
   expect(loaded.roleBindings).toEqual({});
+  expect(loaded.disabledBackends).toEqual({});
+});
+
+test("manifest disabledBackends validates known role keys with true values only and stays backwards compatible", async () => {
+  const { root, manifest } = await boundFixture({
+    managedModels: { "external-test": "accepted" },
+    categoryBindings: { "deep-low": { backend: "external-test", model: null } },
+    disabledBackends: { "external-test": true },
+  });
+  const loaded = loadExternalManifest({ OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest });
+  expect(loaded.disabledBackends).toEqual({ "external-test": true });
+  expect(loaded.managedModels).toEqual({ "external-test": "accepted" });
+  expect(loaded.roleBindings).toEqual({ "delivery-worker": { backend: "external-test", model: null } });
+  expect(loaded.categoryBindings).toEqual({ "deep-low": { backend: "external-test", model: null } });
+
+  await writeFile(manifest, JSON.stringify({
+    version: 1, roles: { "external-test": join(root, "adapter.mjs") }, disabledBackends: {},
+  }));
+  expect(loadExternalManifest({ OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest }).disabledBackends).toEqual({});
+
+  for (const invalid of [
+    { "external-test": false },
+    { "external-unknown": true },
+    { "delivery-worker": true },
+    { "external-test": "true" },
+    { "external-test": null },
+    ["external-test"],
+    null,
+  ]) {
+    await writeFile(manifest, JSON.stringify({
+      version: 1, roles: { "external-test": join(root, "adapter.mjs") }, disabledBackends: invalid,
+    }));
+    expect(() => loadExternalManifest({ OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest })).toThrow();
+    const bad = createBridge({
+      env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest },
+      agents: { "external-test": {} },
+      config: () => ({ agents: { "external-test": {} } }),
+      native: { inProcess: () => ({}), process: () => ({}) },
+      resolve: () => ({}), toPlan: (value) => value,
+    });
+    expect(bad.planner(stock)({ subagent_type: "external-test" }).kind).toBe("error");
+    expect(bad.planner(stock)({ subagent_type: "ordinary" })).toEqual(stock());
+  }
+});
+
+test("disabled backends stay mapped and fail closed across direct, bound-role, bound-category planners and runner revalidation", async () => {
+  const { root, bridge } = await fixture({
+    extraRoles: { "external-other": join(tmpdir(), "unused-other.mjs") },
+    managedModels: { "external-test": "accepted" },
+    roleBindings: { "delivery-worker": { backend: "external-test", model: null } },
+    categoryBindings: { "deep-low": { backend: "external-test", model: null } },
+    disabledBackends: { "external-test": true },
+    agents: { "delivery-worker": { prompt: "native policy" }, "external-other": { prompt: "other policy" } },
+    configAgents: { "delivery-worker": {}, "external-other": {} },
+    bridge: {
+      categoryInfo: (name) => (name === "deep-low"
+        ? { known: true, disabled: false, category: name, promptAppend: "stock append" }
+        : { known: false, category: name }),
+    },
+  });
+  const otherAdapter = join(root, "other.mjs");
+  await writeFile(otherAdapter, `export const adapterVersion = 1; export async function run({ prompt }) { return "other:" + prompt; }`);
+  // Update manifest not needed for external-other planner check; test enabled sibling via separate fixture below.
+  expect(bridge.isExternalRoute("external-test")).toBe(true);
+  expect(bridge.isExternalRoute("delivery-worker")).toBe(true);
+  expect(bridge.isExternalCategoryRoute("deep-low")).toBe(true);
+
+  let stockCalls = 0;
+  const countingStock = () => { stockCalls++; return stock(); };
+  const plan = bridge.planner(countingStock);
+  for (const request of [
+    { subagent_type: "external-test" },
+    { subagent_type: "delivery-worker" },
+    { category: "deep-low" },
+  ]) {
+    const result = plan(request);
+    expect(result.kind).toBe("error");
+    expect(result.error.message).toMatch(/external-test.*disabled/iu);
+  }
+  expect(stockCalls).toBe(0);
+  expect(plan({ subagent_type: "ordinary" })).toEqual(stock());
+  expect(stockCalls).toBe(1);
+
+  // Runtime-only category fallback (no categoryInfo) also fails closed without consulting stock.
+  const runtimeOnly = await categoryFixture({ disabledBackends: { "external-test": true }, bridge: {} });
+  let runtimeStockCalls = 0;
+  const runtimePlan = runtimeOnly.bridge.planner(() => { runtimeStockCalls++; return stockCategoryResolved(); });
+  expect(runtimePlan({ category: "deep-low" })).toMatchObject({
+    kind: "error", error: { message: expect.stringMatching(/external-test.*disabled/iu) },
+  });
+  expect(runtimeStockCalls).toBe(0);
+
+  const inProcess = bridge.factories.inProcess({});
+  const processRunner = bridge.factories.process({});
+  for (const routeSpec of [spec, boundSpec, categorySpec]) {
+    await expect(inProcess.start(routeSpec)).rejects.toThrow(/disabled/iu);
+    await expect(inProcess.startStaged(routeSpec)).rejects.toThrow(/disabled/iu);
+    await expect(inProcess.resume(routeSpec, {})).rejects.toThrow(/disabled/iu);
+    await expect(processRunner.start(routeSpec)).rejects.toThrow(/disabled/iu);
+  }
+  // Native-model bypass attempts on disabled external/bound routes also fail closed.
+  await expect(inProcess.start({ ...spec, model: "provider/ordinary" })).rejects.toThrow();
+  await expect(inProcess.start({ ...boundSpec, model: "provider/ordinary" })).rejects.toThrow();
+  await expect(inProcess.start({ ...categorySpec, model: "provider/native" })).rejects.toThrow();
+  await expect(readFile(join(root, "loaded"))).rejects.toThrow();
+
+  // Sibling enabled backend in the same manifest remains usable.
+  const sibling = await fixture({
+    extraRoles: { "external-other": otherAdapter },
+    disabledBackends: { "external-test": true },
+    agents: { "external-other": { prompt: "other policy" } },
+    configAgents: { "external-other": {} },
+  });
+  expect(sibling.bridge.planner(stock)({ subagent_type: "external-other" }).plan).toMatchObject({
+    model: "external-task/external-other", agentType: "external-other",
+  });
+  const handle = await sibling.bridge.factories.inProcess({}).start({
+    taskId: "task-2", agentType: "external-other", model: "external-task/external-other", prompt: "ok", instructions: "other policy", cwd: "/workspace",
+  });
+  expect(await handle.waitForOutcome()).toEqual({ status: "completed", finalResponse: "other:ok" });
+  await handle.dispose();
 });
