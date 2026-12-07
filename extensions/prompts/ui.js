@@ -1,3 +1,4 @@
+import { pickList } from "../subagent-model/model-picker.js";
 import { managePrompts, promptModes } from "./store.js";
 
 const addLabel = "Add prompt";
@@ -12,8 +13,19 @@ function promptLabel({ name, mode, enabled }) {
 
 async function chooseSchedule(ui, current) {
   const modes = current ? [current, ...promptModes.filter((mode) => mode !== current)] : promptModes;
-  const choices = new Map(modes.map((mode) => [`${schedules[mode]}${mode === current ? " (current)" : ""}`, mode]));
-  return choices.get(await ui.select("Injection schedule", [...choices.keys()]));
+  const items = modes.map((mode) => ({
+    value: mode,
+    label: `${schedules[mode]}${mode === current ? " (current)" : ""}`,
+  }));
+  return pickList(ui, {
+    title: "Injection schedule",
+    details: [
+      "Start / after compaction: first root prompt turn & first turn after compaction.",
+      "Every prompt: every root user prompt turn (never workers or delivery).",
+    ],
+    items,
+    ...(current ? { selected: current } : {}),
+  });
 }
 
 async function addPrompt({ agentDir, ui }) {
@@ -23,7 +35,8 @@ async function addPrompt({ agentDir, ui }) {
   if (text === undefined) return;
   const mode = await chooseSchedule(ui);
   if (mode === undefined) return;
-  await managePrompts(agentDir, { action: "add", name, text, mode });
+  const { prompt } = await managePrompts(agentDir, { action: "add", name, text, mode });
+  return prompt.name;
 }
 
 async function managePrompt({ agentDir, ui }, selectedName) {
@@ -31,21 +44,34 @@ async function managePrompt({ agentDir, ui }, selectedName) {
   for (;;) {
     const { prompt } = await managePrompts(agentDir, { action: "get", name });
     const { enabled, mode, text } = prompt;
-    const toggle = enabled ? "Disable prompt" : "Enable prompt";
-    const choices = ["View text", "Edit text", "Rename prompt", toggle, "Change schedule", "Delete prompt"];
+    const items = [
+      { value: "view", label: "View text" },
+      { value: "edit", label: "Edit text" },
+      { value: "rename", label: "Rename prompt" },
+      { value: "toggle", label: enabled ? "Disable prompt" : "Enable prompt" },
+      { value: "schedule", label: "Change schedule" },
+      { value: "delete", label: "Delete prompt" },
+    ];
 
-    switch (await ui.select(promptLabel(prompt), choices)) {
-      case "View text":
+    switch (await pickList(ui, {
+      title: `Prompt · ${name}`,
+      details: [
+        `Status: ${enabled ? "Enabled" : "Disabled"}  ·  Schedule: ${schedules[mode]}`,
+        "Applies to root prompt turns only; full text opens only in the editor.",
+      ],
+      items,
+    })) {
+      case "view":
         await ui.editor("View text · changes are not saved", text);
         break;
-      case "Edit text": {
+      case "edit": {
         const edited = await ui.editor(`Edit text · ${name}`, text);
         if (edited !== undefined && edited !== text) {
           await managePrompts(agentDir, { action: "update", name, text: edited });
         }
         break;
       }
-      case "Rename prompt": {
+      case "rename": {
         const nextName = await ui.input(`Rename · ${name}`, undefined, { initialValue: name });
         if (nextName !== undefined && nextName !== name) {
           const result = await managePrompts(agentDir, { action: "update", name, nextName });
@@ -53,39 +79,48 @@ async function managePrompt({ agentDir, ui }, selectedName) {
         }
         break;
       }
-      case toggle:
+      case "toggle":
         await managePrompts(agentDir, { action: "update", name, enabled: !enabled });
         break;
-      case "Change schedule": {
+      case "schedule": {
         const nextMode = await chooseSchedule(ui, mode);
         if (nextMode !== undefined && nextMode !== mode) {
           await managePrompts(agentDir, { action: "update", name, mode: nextMode });
         }
         break;
       }
-      case "Delete prompt":
+      case "delete":
         if (await ui.confirm(`Delete prompt "${name}"?`, "This cannot be undone.") === true) {
           await managePrompts(agentDir, { action: "remove", name, confirm: true });
-          return;
+          return undefined;
         }
         break;
       default:
-        return;
+        return name;
     }
   }
 }
 
 export async function managePromptUi(ctx) {
+  let selectedName;
   for (;;) {
     const { prompts } = await managePrompts(ctx.agentDir, { action: "list" });
-    const entries = new Map(prompts.map((prompt) => [promptLabel(prompt), prompt.name]));
+    const items = [
+      { label: addLabel, value: { kind: "add" } },
+      ...prompts.map((prompt) => ({ label: promptLabel(prompt), value: { kind: "prompt", name: prompt.name } })),
+    ];
     const title = prompts.length ? "Prompts" : "Prompts · No user prompts yet";
-    const choice = await ctx.ui.select(title, [addLabel, ...entries.keys()]);
+    const details = [
+      "Shared across sessions under the same agent home (prompts.json).",
+      "New prompts start disabled; root session prompt turns only.",
+    ];
+    const selected = items.find((item) => item.value.kind === "prompt" && item.value.name === selectedName)?.value;
+    const choice = await pickList(ctx.ui, { title, details, items, search: true, selected });
     if (choice === undefined) return;
-    if (choice === addLabel) {
-      await addPrompt(ctx);
-    } else if (entries.has(choice)) {
-      await managePrompt(ctx, entries.get(choice));
+    if (choice.kind === "add") {
+      selectedName = (await addPrompt(ctx)) ?? selectedName;
+    } else if (choice.kind === "prompt") {
+      selectedName = await managePrompt(ctx, choice.name);
     }
   }
 }

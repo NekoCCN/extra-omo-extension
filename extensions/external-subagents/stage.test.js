@@ -37,7 +37,10 @@ async function loadNativeProbe() {
     export { D8 as directMode, Yoe as dagMode, ZQ as managedSpec, ace as taskRpc,
       M2 as recordChildEvent, ab as taskRecord, pz as progressView, S2 as observeModel,
       Y0 as createPool, Wte as dagRow, g2 as recoverChild, t0 as recoveryTranscript, OX as createSendEngine,
-      EX as createCancelControls, zre as stopRunChildren, j4 as teardownHandle };
+      EX as createCancelControls, zre as stopRunChildren, j4 as teardownHandle,
+      z8 as validateTarget, cle as validateDagNodes, fle as toDagDefinition,
+      vre as toDagRoute, tie as canonicalDagNode, Qoe as dagDispatchSpec, tae as dagRecoverySpec,
+      q5 as batchItemDetail };
     export async function loadProgressDisplay() {
       PF().module ??= await import("@earendil-works/pi-tui");
     }
@@ -521,4 +524,88 @@ baselineTest("a destination immediately below root retains its basename", async 
   const destination = join(root, relative(root, temp).split(sep)[0]);
   const error = await stageOverlay(source, `${destination}${sep}`).then(() => undefined, (reason) => reason);
   expect(error).toMatchObject({ code: "EEXIST", path: destination });
+});
+
+baselineTest("pinned native guards, DAG persistence/dispatch, and presentation carry one-shot ACP models without weakening stock gates", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-acp-stage-model-"));
+  roots.push(root);
+  const manifest = join(root, "manifest.json");
+  await writeFile(manifest, JSON.stringify({
+    version: 1,
+    roles: { "external-acp": join(root, "adapter.mjs") },
+    roleBindings: { explore: { backend: "external-acp", model: null } },
+    categoryBindings: { "deep-low": { backend: "external-acp", model: null } },
+  }));
+  const config = { agents: { "external-acp": {} }, categories: {}, task: { default_execution_mode: "auto" } };
+  const agents = { "external-acp": {}, explore: {}, librarian: {} };
+  const bridge = createBridge({
+    env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest },
+    agents, config: () => config, native: {},
+    resolve: () => ({}), toPlan: (x) => x,
+    canonicalCategory: (name) => (name === "deep" ? "deep-low" : name),
+  });
+  const {
+    validateTarget, validateDagNodes, toDagDefinition, toDagRoute, canonicalDagNode,
+    dagDispatchSpec, dagRecoverySpec, dagRow, progressView, batchItemDetail, loadProgressDisplay,
+  } = await nativeProbe();
+  await loadProgressDisplay();
+
+  // Ordinary/builtin guards stay intact unless the target is ACP-routed AND model uses acp:.
+  expect(validateTarget({ category: "quick", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toMatchObject({
+    kind: "error", error: { code: "category_with_model" },
+  });
+  expect(validateTarget({ category: "deep-low", model: "vendor/native" }, bridge)).toMatchObject({
+    kind: "error", error: { code: "category_with_model" },
+  });
+  expect(validateTarget({ subagent_type: "librarian", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toMatchObject({
+    kind: "error", error: { code: "agent_with_model" },
+  });
+  expect(validateTarget({ subagent_type: "explore", model: "vendor/native" }, bridge)).toMatchObject({
+    kind: "error", error: { code: "agent_with_model" },
+  });
+  expect(validateTarget({ category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
+    kind: "category", category: "deep-low",
+  });
+  expect(validateTarget({ category: "deep", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
+    kind: "category", category: "deep-low",
+  });
+  expect(validateTarget({ subagent_type: "explore", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
+    kind: "subagent_type", subagentType: "explore",
+  });
+
+  // DAG validation, definition, route persistence, fingerprint canonicalization, and both dispatch/recovery builders preserve category+model.
+  const catNode = { id: "n1", category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "TASK: go\nSTOP WHEN done." };
+  const plainCatNode = { id: "n2", category: "deep-low", prompt: "TASK: go\nSTOP WHEN done." };
+  expect(validateDagNodes([catNode, plainCatNode], bridge)).toEqual([]);
+  expect(validateDagNodes([{ id: "n3", category: "quick", model: "acp:external-acp/m", prompt: "x" }], bridge))
+    .toMatchObject([{ node_id: "n3", code: "category_with_model" }]);
+  expect(toDagDefinition({ key: "k", name: "n", nodes: [catNode] }).nodes[0].model).toBe(catNode.model);
+  expect(toDagRoute(catNode)).toEqual({ kind: "category", category: "deep-low", model: catNode.model });
+  expect(toDagRoute(plainCatNode)).toEqual({ kind: "category", category: "deep-low" });
+  expect(canonicalDagNode(catNode).route).toEqual({ kind: "category", category: "deep-low", model: catNode.model });
+  expect(canonicalDagNode(plainCatNode).route).toEqual({ kind: "category", category: "deep-low" });
+
+  const checkpoint = {
+    parentSessionId: "p1", rootSessionId: "r1",
+    definition: { nodes: [{ id: "n1", effectivePrompt: "go" }] },
+    nodes: [{ id: "n1", route: toDagRoute(catNode), execAttempt: 0 }],
+  };
+  const primarySpec = dagDispatchSpec({
+    journal: { snapshot: () => checkpoint },
+    definitionNodes: new Map([["n1", { id: "n1", effectivePrompt: "go" }]]),
+    executionMode: { externalBridge: bridge, agents, config, autoMode: () => "process" },
+  }, "n1");
+  expect(primarySpec).toMatchObject({ category: "deep-low", model: catNode.model, execution_mode: "in-process" });
+  const recoverySpec = dagRecoverySpec(checkpoint, "n1", 0);
+  expect(recoverySpec).toMatchObject({ category: "deep-low", model: catNode.model });
+
+  // Presentation: dagRow, progressView, and batchItemDetail carry effective_model.
+  const pendingNode = { id: "n1", state: "pending", route: toDagRoute(catNode) };
+  expect(dagRow(pendingNode, { taskRecord: () => undefined }, false, [])).toContain(`model:${catNode.model}`);
+  const effective = { provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro", source: "explicit" };
+  expect(batchItemDetail({ kind: "category", category: "deep-low" }, { task_id: "t1", name: "t1", status: "completed", effective_model: effective }))
+    .toMatchObject({ effective_model: effective });
+  const pv = progressView("t1", { category: "deep-low", model: "external-task/external-acp/google%2Fgemini-2.5-pro" }, 0, () => 1);
+  expect(pv.accept({ type: "external_subagent_model_confirmed", message: { provider: "agy", model: "google/gemini-2.5-pro" } })).toBe(true);
+  expect(pv.details().progress.activity).toContain("agy/google/gemini-2.5-pro");
 });

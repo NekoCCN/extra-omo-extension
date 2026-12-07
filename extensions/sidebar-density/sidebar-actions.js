@@ -1,7 +1,10 @@
+import { stripVTControlCharacters } from "node:util";
 import { Input, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { machineCommand, requireFields } from "../shared/command.js";
 
 const margin = { top: 1, right: 2, bottom: 1, left: 2 };
+const overlayWidth = 86;
+const clean = (text) => stripVTControlCharacters(text).replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
 
 function createMenu(tui, theme, { choices, title, guidance, finish }) {
   const muted = (text) => theme.fg("muted", text);
@@ -9,15 +12,17 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
   const frameRows = guidance ? 6 : 5;
   let results = choices;
   let selected = 0;
-  let page = 10;
+  let page = 9;
   search.onEscape = () => finish();
 
   return {
     get focused() { return search.focused; },
-    set focused(value) { search.focused = value; },
-    invalidate() {},
+    set focused(value) { if (search) search.focused = value; },
+    invalidate() { search.invalidate?.(); },
     handleInput(data) {
-      if (matchesKey(data, Key.escape)) return finish();
+      if (matchesKey(data, Key.escape) || (typeof Key.ctrl === "function" && matchesKey(data, Key.ctrl("c")))) {
+        return finish();
+      }
       if (matchesKey(data, Key.enter) || data === "\n") {
         const action = results[selected];
         if (action) finish(action);
@@ -34,19 +39,22 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
         const query = search.getValue();
         if (query !== previous) {
           const words = query.trim().toLowerCase().split(/\s+/u);
-          results = choices.filter(({ label }) => words.every((word) => label.toLowerCase().includes(word)));
+          results = choices.filter(({ label }) => words.every((word) => clean(label).toLowerCase().includes(word)));
           selected = 0;
         }
       }
       tui.requestRender();
     },
     render(width) {
+      const columns = Math.max(0, Math.min(width, overlayWidth));
       const height = tui.terminal.rows - margin.top - margin.bottom;
-      if (width < 6 || height <= frameRows) return [truncateToWidth("Esc close", width)];
-      page = Math.min(10, height - frameRows, choices.length);
+      if (columns < 15 || height <= frameRows) {
+        return [truncateToWidth(columns >= 30 ? "Esc close · Terminal too small" : "Esc close", columns)];
+      }
+      page = Math.max(1, Math.min(9, height - frameRows, choices.length));
       const start = Math.max(0, Math.min(selected - Math.floor(page / 2), results.length - page));
       const body = results.slice(start, start + page);
-      const inner = width - 4;
+      const inner = columns - 4;
       const border = (text) => theme.fg("borderMuted", text);
       const framed = (text, bg) => {
         const pad = " ".repeat(Math.max(0, inner - visibleWidth(text)));
@@ -55,28 +63,34 @@ function createMenu(tui, theme, { choices, title, guidance, finish }) {
       const line = (text, bg = "toolPendingBg") => framed(
         truncateToWidth(text, inner).replaceAll("\x1b[0m", "\x1b[22;39m"), bg,
       );
-      const rule = "─".repeat(width - 2);
-      const count = results.length > page ? ` · ${selected + 1}/${results.length}` : "";
+      const rule = "─".repeat(columns - 2);
+      const count = `${results.length}/${choices.length}`;
       const help = [
-        `Esc close · ↑↓ select · Enter open${count}`,
-        `Esc · ↑↓ · Enter${count}`,
-        `Esc${count} · ↑↓`,
+        "↑↓ select · PgUp/PgDn page · Enter open · Esc close",
+        "↑↓ · Enter · Esc",
+        "Esc · ↑↓",
         "Esc",
       ].find((text) => visibleWidth(text) <= inner) ?? "Esc";
-      const heading = visibleWidth(title) <= inner ? title : "Sidebar actions";
+      const heading = [
+        `${clean(title)}  ·  ${count}`,
+        `Sidebar actions  ·  ${count}`,
+        `Actions · ${count}`,
+        "Sidebar actions",
+      ].find((candidate) => visibleWidth(candidate) <= inner) ?? "Actions";
       const empty = inner >= visibleWidth("No matching actions") ? "No matching actions" : "No matches";
       return [
         border(`╭${rule}╮`),
         line(theme.fg("accent", theme.bold(heading)), "customMessageBg"),
-        line(search.render(inner)[0], "toolPendingBg"),
+        ...(guidance ? [line(muted(visibleWidth(guidance) <= inner ? guidance : "Agent links: /tasks"))] : []),
+        line(search.render(inner)[0] ?? "", "toolPendingBg"),
         ...Array.from({ length: page }, (_, index) => {
           const choice = body[index];
           if (!choice) return line(index === 0 ? muted(empty) : "");
+          const label = clean(choice.label);
           return start + index === selected
-            ? line(`${theme.fg("accent", "› ")}${choice.label}`, "selectedBg")
-            : line(`  ${choice.label}`);
+            ? line(theme.fg("accent", `› ${label}`), "selectedBg")
+            : line(`  ${label}`);
         }),
-        ...(guidance ? [line(muted(visibleWidth(guidance) <= inner ? guidance : "Agent links: /tasks"), "customMessageBg")] : []),
         line(muted(help), "customMessageBg"),
         border(`╰${rule}╯`),
       ];
@@ -136,7 +150,7 @@ export function registerSidebarActions(pi, { bg, agents, agentLinksAvailable }) 
           finish,
         }), {
           overlay: true,
-          overlayOptions: { width: 68, margin },
+          overlayOptions: { width: overlayWidth, margin },
           onHandle(overlay) {
             if (closed) overlay.hide();
             else handle = overlay;

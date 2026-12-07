@@ -2,7 +2,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from
 import { machineCommand, requireFields } from "../shared/command.js";
 import { createBackgroundData } from "./background-data.js";
 
-const overlayWidth = 64;
+const overlayWidth = 86;
 const overlayMargin = { top: 1, right: 2, bottom: 1, left: 2 };
 const bodyRows = 10;
 const frameRows = 4;
@@ -95,6 +95,10 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
     },
     dispose() { detail = undefined; },
     handleInput(data) {
+      if (typeof Key.ctrl === "function" && matchesKey(data, Key.ctrl("c"))) {
+        close();
+        return;
+      }
       if (matchesKey(data, Key.escape)) {
         back();
         return;
@@ -128,14 +132,15 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
       return { handled: true, render: true };
     },
     render(width) {
+      const columns = Math.max(0, Math.min(width, overlayWidth));
       const height = tui.terminal.rows - overlayMargin.top - overlayMargin.bottom;
       hitKeys = [];
       footerY = -1;
-      if (width <= inset * 2 || height <= frameRows) {
-        return [truncateToWidth(detail ? "Esc back" : "Esc close", width)];
+      if (columns < 15 || height <= frameRows) {
+        return [truncateToWidth(detail ? "Esc back" : "Esc close", columns)];
       }
       page = Math.min(bodyRows, height - frameRows);
-      const inner = width - inset * 2;
+      const inner = columns - inset * 2;
       const border = (text) => theme.fg("borderMuted", text);
       const line = (text, background = "toolPendingBg") => {
         // A clipped styled span may reset SGR; keep the surrounding panel background.
@@ -149,12 +154,22 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
       let body;
       if (detail) {
         const row = rows.find(({ key }) => key === detail.row.key);
-        const { title, role, id } = row ?? detail.row;
+        const { title, role, state, id } = row ?? detail.row;
+        const [, tone] = stateStyle[state] ?? stateStyle.Unlisted;
+        const statusLine = row
+          ? `${theme.fg("muted", role)} · ${theme.fg(tone, state)}`
+          : `${theme.fg("muted", role)} · ${theme.fg("muted", "Task no longer listed")}`;
+        const preview = row ? detail.previewLines.map((text, idx) =>
+          text === loading || (idx === 0 && text === "Terminal screen snapshot")
+            ? theme.fg("muted", text)
+            : text
+        ) : [];
         const content = [
-          title, row ? `${role} · ${row.state}` : `${role} · Task no longer listed`,
-          `ID: ${id}`,
-          ...(row ? row.details : []),
-          ...(row && detail.previewLines.length ? ["", ...detail.previewLines] : []),
+          theme.bold(title),
+          statusLine,
+          theme.fg("muted", `ID: ${id}`),
+          ...(row ? row.details.map((text) => theme.fg("muted", text)) : []),
+          ...(preview.length ? ["", ...preview] : []),
         ].flatMap((text) => wrapTextWithAnsi(text, inner));
         total = content.length;
         detailLimit = Math.max(0, total - page);
@@ -171,16 +186,17 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
           const prefix = selected ? theme.fg("accent", "› ") : "  ";
           const [mark, tone] = stateStyle[state] ?? stateStyle.Unlisted;
           const status = `${role.padEnd(8)}${state.padEnd(9)}`;
+          const styledTitle = selected ? theme.fg("accent", title) : title;
           const label = visibleWidth(status) + visibleWidth(prefix) + 8 <= inner
-            ? `${theme.fg("muted", role.padEnd(8))}${theme.fg(tone, state.padEnd(9))}${title}`
-            : `${theme.fg(tone, mark)} ${title}`;
+            ? `${theme.fg("muted", role.padEnd(8))}${theme.fg(tone, state.padEnd(9))}${styledTitle}`
+            : `${theme.fg(tone, mark)} ${styledTitle}`;
           return line(prefix + label, selected ? "selectedBg" : "toolPendingBg");
         });
         if (body.length === 0) {
           const empty = "No background tasks";
           body.push(line(theme.fg("muted", visibleWidth(empty) <= inner ? empty : "No tasks")));
           const hint = "Shell jobs and monitors appear here.";
-          if (page > 1 && visibleWidth(hint) <= inner) body.push(line(theme.fg("dim", hint)));
+          if (page > 1 && visibleWidth(hint) <= inner) body.push(line(theme.fg("muted", hint)));
         }
       }
       const action = detail ? "Esc back" : "Esc close";
@@ -188,14 +204,14 @@ function createBackgroundView(tui, theme, { readRows, preview, selection, close 
       const room = inner - (range ? visibleWidth(range) + 2 : 0);
       const choices = detail
         ? [`${action} · ↑↓ / PgUp / PgDn`, `${action} · ↑↓`, action]
-        : total ? [`${action} · ↑↓ select · Enter / Click`, `${action} · ↑↓ · Enter`, action] : [action];
+        : total ? [`${action} · ↑↓ select · PgUp/PgDn page · Enter / Click`, `${action} · ↑↓ select · Enter / Click`, `${action} · ↑↓ · Enter`, action] : [action];
       const help = choices.find((label) => visibleWidth(label) <= room) ?? action;
       const gap = inner - visibleWidth(help) - visibleWidth(range);
       const footer = range && gap >= 2 ? `${help}${" ".repeat(gap)}${range}` : help;
       footerY = bodyStart + page;
       backWidth = Math.min(inner, visibleWidth(action));
       while (body.length < page) body.push(line(""));
-      const rule = "─".repeat(width - 2);
+      const rule = "─".repeat(columns - 2);
       return [
         border(`╭${rule}╮`),
         line(theme.fg("accent", theme.bold(detail ? `Details · ${detail.row.title}` : "Background tasks")), "customMessageBg"),

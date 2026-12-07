@@ -64,73 +64,16 @@ export const MODE_OPTIONS = [
   { value: "bot", blurb: "delegate edits and shell to native tasks" },
 ];
 
-/** @param {unknown} current @returns {number} */
-export function initialModeIndex(current) {
-  const found = MODE_OPTIONS.findIndex((option) => option.value === current);
-  return found < 0 ? 0 : found;
-}
-
-/** @param {unknown} text @returns {number} terminal cells ignoring ANSI escapes */
-export function visibleCells(text) {
-  return [...String(text).replace(/\x1b\[[0-9;]*m/g, "")].length;
-}
-
-/**
- * @param {number} selected @param {1 | -1} step @param {number} count
- * @returns {number} wrap-around selection
- */
-export function stepModeIndex(selected, step, count = MODE_OPTIONS.length) {
-  return (selected + step + count) % count;
-}
-
-/**
- * Testable picker body shared by the TUI command. `tui` is the real TUI module
- * or a stub with the same Key/matchesKey/truncateToWidth shape; state flows
- * through getMode/setMode so the picker mutates the same mode as every path.
- * @param {{ctx: SessionContext, tui: {Key: Record<string, unknown>, matchesKey: (data: unknown, key: unknown) => boolean, truncateToWidth: (text: string, width: number) => string, visibleWidth?: (text: string) => number}, getMode: () => Mode, setMode: (value: Mode) => void}} deps
- */
-export async function pickModeWith({ ctx, tui, getMode, setMode }) {
-  let selected = initialModeIndex(getMode());
-  const cell = (text, width) => {
-    const line = tui.truncateToWidth(text, width);
-    const seen = typeof tui.visibleWidth === "function" ? tui.visibleWidth(line) : visibleCells(line);
-    return line + " ".repeat(Math.max(0, width - seen));
-  };
-  const choice = await ctx.ui.custom((_host, theme, _keys, done) => ({
-    render(viewWidth) {
-      const width = Math.min(Math.max(Number(viewWidth) || 40, 24), 56);
-      return [
-        cell(theme.bold(theme.fg("accent", "Session mode")), width),
-        cell(theme.fg("muted", "This session only"), width),
-        cell("", width),
-        ...MODE_OPTIONS.map((option, i) => {
-          const marker = i === selected ? "›" : " ";
-          const current = option.value === getMode() ? " (current)" : "";
-          const text = `${marker} ${option.value}${current}  ·  ${option.blurb}`;
-          return cell(i === selected ? theme.fg("accent", text) : text, width);
-        }),
-        cell("", width),
-        cell(theme.fg("dim", "↑↓ move · Enter ok · Esc keep"), width),
-      ];
-    },
-    handleInput(data) {
-      if (tui.matchesKey(data, tui.Key.escape) || tui.matchesKey(data, tui.Key.ctrl("c"))) return done(undefined);
-      if (tui.matchesKey(data, tui.Key.enter)) return done(MODE_OPTIONS[selected]);
-      if (tui.matchesKey(data, tui.Key.up)) selected = stepModeIndex(selected, -1);
-      if (tui.matchesKey(data, tui.Key.down)) selected = stepModeIndex(selected, 1);
-      _host.requestRender();
-    },
+/** @param {unknown} current */
+function modePickerItems(current) {
+  return MODE_OPTIONS.map((option) => ({
+    value: option.value,
+    label: `${option.value}${option.value === current ? " (current)" : ""}  ·  ${option.blurb}`,
   }));
-  if (!choice || choice.value === getMode()) {
-    ctx.ui.notify(`Session mode: ${getMode()}`, "info");
-    return;
-  }
-  setMode(choice.value);
-  ctx.ui.notify(`Session mode: ${getMode()}`, "info");
 }
 
-/** @param {PlanningHost} pi */
-export default function planningGuide(pi) {
+/** @param {PlanningHost} pi @param {{loadPicker?: () => Promise<{pickList?: Function}>}} [options] */
+export default function planningGuide(pi, { loadPicker = () => import("../subagent-model/model-picker.js") } = {}) {
   if (pi.sessionKind === "worker" || pi.sessionContext?.task_id) return;
   /** @type {Mode} */
   let mode = "omo";
@@ -139,7 +82,7 @@ export default function planningGuide(pi) {
   // Bot is a dispatch desk. The official active-tool switch is the whole policy: the parent
   // keeps only delegation and read-only inspection, so it cannot edit, run shell, or start a
   // second kind of launch on its own. Launch, receipts, status, and cancellation stay native.
-  const botTools = ["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "send_file"];
+  const botTools = ["task", "run_workflow", "acp_models", "read", "task_output", "ask_user_question", "memory", "send_file"];
   /** @type {string[] | undefined} */
   let savedTools;
   let backgroundTurn = false;
@@ -201,14 +144,30 @@ export default function planningGuide(pi) {
       ctx.ui.notify(`Session mode: ${mode}`, "info");
       return;
     }
-    let tui;
+    let picker;
     try {
-      tui = await import("@earendil-works/pi-tui");
+      picker = await loadPicker();
     } catch {
       ctx.ui.notify(`Session mode: ${mode}`, "info");
       return;
     }
-    return pickModeWith({ ctx, tui, getMode: () => mode, setMode: (value) => setMode(value, ctx) });
+    if (typeof picker?.pickList !== "function") {
+      ctx.ui.notify(`Session mode: ${mode}`, "info");
+      return;
+    }
+    const choice = await picker.pickList(ctx.ui, {
+      title: "Session mode",
+      details: ["This session only"],
+      items: modePickerItems(mode),
+      selected: mode,
+      wrap: true,
+    });
+    if (!choice || choice === mode) {
+      ctx.ui.notify(`Session mode: ${mode}`, "info");
+      return;
+    }
+    setMode(choice, ctx);
+    ctx.ui.notify(`Session mode: ${mode}`, "info");
   }
 
   pi.registerCommand("mode", {

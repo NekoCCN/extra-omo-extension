@@ -14,6 +14,7 @@ const targets = {
   "auto-compact": "auto-compact/index.js",
   "background": "sidebar-density/index.js",
   "mode": "planning-guide/index.js",
+  "prompts": "prompts/index.js",
   "subagent-model": "subagent-model/index.js",
 };
 const help = `Usage: omo-ext <command> [--data <JSON>] [--cwd <directory>] [--session <inactive file>]

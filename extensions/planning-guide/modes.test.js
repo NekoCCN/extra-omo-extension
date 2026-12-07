@@ -1,5 +1,39 @@
-import { expect, test } from "bun:test";
-import planningGuide from "./index.js";
+import { expect, mock, test } from "bun:test";
+
+const ansiRe = /\x1b\[[^m]*m/g;
+const stripAnsi = (text) => String(text).replace(ansiRe, "");
+const charCells = (ch) => (ch.codePointAt(0) > 0x2e7f ? 2 : 1);
+const visibleWidth = (text) => [...stripAnsi(text)].reduce((sum, ch) => sum + charCells(ch), 0);
+function truncateToWidth(text, max) {
+  let out = "";
+  let width = 0;
+  const input = String(text);
+  for (let i = 0; i < input.length; ) {
+    if (input[i] === "\x1b") {
+      const match = input.slice(i).match(/^\x1b\[[^m]*m/);
+      if (match) { out += match[0]; i += match[0].length; continue; }
+    }
+    const cp = input.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    const w = charCells(ch);
+    if (width + w > max) break;
+    out += ch;
+    width += w;
+    i += ch.length;
+  }
+  return out;
+}
+
+mock.module("@earendil-works/pi-tui", () => ({
+  Input: class {},
+  Key: { escape: "\x1b", enter: "\r", pageUp: "pageUp", pageDown: "pageDown", up: "up", down: "down", ctrl: (key) => `ctrl-${key}` },
+  matchesKey: (data, key) => data === key,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi: (text) => [text],
+}));
+
+const { default: planningGuide } = await import("./index.js");
 
 const model = "openai/gpt-5.4-mini";
 const target = { subagent_type: "delivery-worker", model };
@@ -35,7 +69,7 @@ function host({ sessionId = "root", entries = [], spawnedBy, sessionKind = "inte
     },
     ui: { notify: (text) => notices.push(text) },
   };
-  let activeTools = ["read", "write", "edit", "bash", "eval", "task", "workflow", "task_output", "ask_user_question", "memory", "todo", "send_file", "web_search"];
+  let activeTools = ["read", "write", "edit", "bash", "eval", "task", "workflow", "task_output", "ask_user_question", "memory", "todo", "send_file", "web_search", "acp_models"];
   planningGuide({
     sessionKind,
     getActiveTools: () => [...activeTools],
@@ -177,7 +211,7 @@ test("Bot narrows the parent tool set to the dispatch desk and restores it on mo
   const session = host();
   const full = session.activeTools();
   await session.mode("bot");
-  expect(session.activeTools()).toEqual(["task", "run_workflow", "read", "task_output", "ask_user_question", "memory", "send_file"]);
+  expect(session.activeTools()).toEqual(["task", "run_workflow", "acp_models", "read", "task_output", "ask_user_question", "memory", "send_file"]);
   await session.mode("omo");
   expect(session.activeTools()).toEqual(full);
   session.addActiveTool("custom_inspector");
@@ -298,4 +332,138 @@ test("run_workflow defaults to a start and refuses sessions outside the main Bot
   const refused = await tool.execute("t2", { definition: dag.workflow }, undefined, undefined, { ...session.ctx, issuedByModel: false });
   expect(refused.isError).toBe(true);
   expect(session.forwarded).toHaveLength(1);
+});
+
+const paletteTheme = {
+  bold: (text) => `\x1b[1m${text}\x1b[22m`,
+  fg: (role, text) => `\x1b[38;5;${role}m${text}\x1b[39m`,
+  bg: (role, text) => `\x1b[48;5;${role}m${text}\x1b[49m`,
+};
+
+test("/mode TUI opens the shared framed pickList with palette, current focus, and keyboard navigation", async () => {
+  const commands = new Map();
+  const entries = [];
+  const notices = [];
+  let activeTools = ["read", "write", "edit", "bash", "task", "workflow", "acp_models"];
+  const fullTools = [...activeTools];
+  const ctx = {
+    agentDir: "/test/user/agent",
+    hasUI: true,
+    mode: "tui",
+    sessionManager: {
+      getHeader: () => ({}),
+      getSessionId: () => "root",
+      getEntries: async () => entries,
+    },
+    ui: {
+      notify: (text, level) => notices.push({ text, level }),
+    },
+  };
+  planningGuide({
+    sessionKind: "interactive",
+    getActiveTools: () => [...activeTools],
+    getAllTools: () => fullTools.map((name) => ({ name })).concat([{ name: "run_workflow" }]),
+    setActiveTools: (names) => { activeTools = [...names]; },
+    on: () => {},
+    registerCommand: (name, command) => commands.set(name, command),
+    registerTool() {},
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+  });
+
+  const runPicker = async (inputs) => {
+    const frames = [];
+    ctx.ui.custom = async (build) => {
+      let result;
+      let done = false;
+      const view = build({ terminal: { rows: 24 }, requestRender() {} }, paletteTheme, {}, (value) => {
+        result = value;
+        done = true;
+      });
+      frames.push(view.render(80));
+      for (const key of inputs) {
+        view.handleInput(key);
+        frames.push(view.render(80));
+        if (done) break;
+      }
+      return result;
+    };
+    await commands.get("mode").handler("", ctx);
+    return frames;
+  };
+
+  await commands.get("mode").handler("standard", ctx);
+  notices.length = 0;
+  const entryCountAfterStandard = entries.length;
+
+  // Escape after moving keeps standard mode without persisting.
+  const cancelled = await runPicker(["down", "\x1b"]);
+  const initialLines = cancelled[0];
+  expect(stripAnsi(initialLines[0])).toMatch(/^╭─+╮$/);
+  expect(stripAnsi(initialLines.at(-1))).toMatch(/^╰─+╯$/);
+  expect(initialLines[0]).toContain("\x1b[38;5;borderMutedm");
+  expect(initialLines[1]).toContain("\x1b[48;5;customMessageBgm");
+  expect(initialLines[1]).toContain("Session mode");
+  expect(initialLines[2]).toContain("\x1b[48;5;toolPendingBgm");
+  expect(initialLines[2]).toContain("This session only");
+  expect(initialLines.at(-2)).toContain("\x1b[48;5;customMessageBgm");
+  const focusedInitial = initialLines.filter((line) => line.includes("selectedBg"));
+  expect(focusedInitial).toHaveLength(1);
+  expect(stripAnsi(focusedInitial[0])).toContain("› standard (current)");
+  const focusedAfterDown = cancelled[1].filter((line) => line.includes("selectedBg"));
+  expect(stripAnsi(focusedAfterDown[0])).toContain("› bot");
+  expect(notices.at(-1)).toEqual({ text: "Session mode: standard", level: "info" });
+  expect(entries).toHaveLength(entryCountAfterStandard);
+
+  // Moving down + Enter switches to bot, persists entry, and preserves acp_models in activeTools.
+  notices.length = 0;
+  await runPicker(["down", "\r"]);
+  expect(entries).toHaveLength(entryCountAfterStandard + 1);
+  expect(entries.at(-1).data).toEqual({ sessionId: "root", mode: "bot" });
+  expect(activeTools).toContain("acp_models");
+  expect(activeTools).not.toContain("write");
+  expect(notices.at(-1)).toEqual({ text: "Session mode: bot", level: "info" });
+
+  // Confirming the already-current mode does not append a duplicate entry.
+  notices.length = 0;
+  await runPicker(["\r"]);
+  expect(entries).toHaveLength(entryCountAfterStandard + 1);
+  expect(notices.at(-1)).toEqual({ text: "Session mode: bot", level: "info" });
+});
+
+test("/mode --json RPC receipts remain unchanged and never open TUI", async () => {
+  const commands = new Map();
+  const entries = [];
+  const notices = [];
+  let customOpened = 0;
+  const ctx = {
+    agentDir: "/test/user/agent",
+    hasUI: true,
+    mode: "tui",
+    sessionManager: {
+      getHeader: () => ({}),
+      getSessionId: () => "root",
+      getEntries: async () => entries,
+    },
+    ui: {
+      notify: (text, level) => notices.push({ text, level }),
+      custom: async () => { customOpened += 1; },
+    },
+  };
+  planningGuide({
+    sessionKind: "interactive",
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    setActiveTools: () => {},
+    on: () => {},
+    registerCommand: (name, command) => commands.set(name, command),
+    registerTool() {},
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+  });
+  await commands.get("mode").handler('--json {"value":"standard"}', ctx);
+  expect(customOpened).toBe(0);
+  expect(notices).toHaveLength(1);
+  expect(JSON.parse(notices[0].text.replace(/^OMO_EXT_V1 /, ""))).toEqual({
+    version: 1, command: "mode", ok: true,
+    result: { mode: "standard", previous: "omo", changed: true },
+  });
 });

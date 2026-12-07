@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { childFor } from "./external-subagents-child.js";
 
 const prefix = "external-task/";
+const acpPrefix = "acp:";
 const rolePattern = /^external-[a-z0-9][a-z0-9-]*$/;
 export function quoteExternalAssistantLog(text, model) {
   if (typeof model !== "string" || !model.startsWith(prefix)) return text;
@@ -19,7 +20,7 @@ export function quoteExternalAssistantLog(text, model) {
 
 export function validManagedModel(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 160 &&
-    value.trim() === value && !/[\s\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
+    value.trim() === value && !/[\s\p{Cs}\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
 }
 
 export function validReasoningId(value) {
@@ -152,6 +153,56 @@ function reserved(model) {
   return typeof model === "string" && model.trim().startsWith(prefix);
 }
 
+function isAcpModelRef(value) {
+  return typeof value === "string" && value.trim().startsWith(acpPrefix);
+}
+
+function parseAcpModelRef(value) {
+  if (typeof value !== "string" || value.trim() !== value || !value.startsWith(acpPrefix)) return undefined;
+  const rest = value.slice(acpPrefix.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return undefined;
+  const backend = rest.slice(0, slash);
+  const modelId = rest.slice(slash + 1);
+  if (!rolePattern.test(backend) || !validManagedModel(modelId)) return undefined;
+  return { backend, modelId };
+}
+
+function encodeSentinel(backend, modelId) {
+  return modelId === undefined ? `${prefix}${backend}` : `${prefix}${backend}/${encodeURIComponent(modelId)}`;
+}
+
+function parseSentinel(value) {
+  if (typeof value !== "string" || value.trim() !== value || !value.startsWith(prefix)) return undefined;
+  const rest = value.slice(prefix.length);
+  const slash = rest.indexOf("/");
+  if (slash === -1) return rolePattern.test(rest) ? { backend: rest, modelId: undefined } : undefined;
+  if (slash === 0 || slash === rest.length - 1) return undefined;
+  const backend = rest.slice(0, slash);
+  if (!rolePattern.test(backend)) return undefined;
+  const encoded = rest.slice(slash + 1);
+  let modelId;
+  try {
+    modelId = decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+  if (!validManagedModel(modelId) || encodeURIComponent(modelId) !== encoded) return undefined;
+  return { backend, modelId };
+}
+
+function resolveRequestedModel(model, targetBackend, label) {
+  if (model === undefined) return { ok: true, modelId: undefined };
+  if (reserved(model)) return { ok: false, error: "External task routes cannot be used as models" };
+  if (!isAcpModelRef(model)) return { ok: false, error: `${label} do not accept an explicit model` };
+  const parsed = parseAcpModelRef(model);
+  if (!parsed) return { ok: false, error: "Invalid ACP model reference; expected acp:<external-role>/<model-id>" };
+  if (parsed.backend !== targetBackend) {
+    return { ok: false, error: `ACP model backend ${parsed.backend} does not match target backend ${targetBackend}` };
+  }
+  return { ok: true, modelId: parsed.modelId };
+}
+
 export function withAcpDagModels(receipt, taskRecord) {
   const details = receipt.details;
   const snapshot = details?.snapshot ?? details?.result?.snapshot;
@@ -208,7 +259,8 @@ function checkRole(role, request, agents, config, modules, manifestError, disabl
       config.agents[role].disable === true) return `External subagent ${role} is not explicitly enabled`;
   if (!Object.hasOwn(modules, role)) return `External subagent ${role} has no adapter`;
   if (isBackendDisabled(disabledBackends, role)) return `External subagent backend ${role} is disabled`;
-  if (request.model !== undefined) return "External subagents do not accept an explicit model";
+  const modelCheck = resolveRequestedModel(request.model, role, "External subagents");
+  if (!modelCheck.ok) return modelCheck.error;
   return checkExecutionScope(role, request, agents, config, "External subagents");
 }
 function checkBoundRole(role, request, agents, config, modules, binding, disabledBackends) {
@@ -220,7 +272,8 @@ function checkBoundRole(role, request, agents, config, modules, binding, disable
       config.agents?.[role]?.disable === true) return `Subagent ${role} is not explicitly enabled`;
   if (!binding || !Object.hasOwn(modules, binding.backend)) return `Bound subagent ${role} backend has no adapter`;
   if (isBackendDisabled(disabledBackends, binding.backend)) return `Bound subagent ${role} backend ${binding.backend} is disabled`;
-  if (request.model !== undefined) return "Bound subagents do not accept an explicit model";
+  const modelCheck = resolveRequestedModel(request.model, binding.backend, "Bound subagents");
+  if (!modelCheck.ok) return modelCheck.error;
   return checkExecutionScope(role, request, agents, config, "Bound subagents");
 }
 function checkBoundCategory(category, request, config, modules, binding, disabledBackends) {
@@ -229,7 +282,8 @@ function checkBoundCategory(category, request, config, modules, binding, disable
   if (configured?.disable === true) return `Subagent category ${category} is not explicitly enabled`;
   if (!binding || !Object.hasOwn(modules, binding.backend)) return `Bound subagent category ${category} backend has no adapter`;
   if (isBackendDisabled(disabledBackends, binding.backend)) return `Bound subagent category ${category} backend ${binding.backend} is disabled`;
-  if (request.model !== undefined) return "Bound categories do not accept an explicit model";
+  const modelCheck = resolveRequestedModel(request.model, binding.backend, "Bound categories");
+  if (!modelCheck.ok) return modelCheck.error;
   // A built-in category needs no config entry. The native category metadata
   // lookup checks that it exists; no synthetic agent config is needed.
   if (request.execution_mode !== undefined && request.execution_mode !== "in-process") {
@@ -295,14 +349,15 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
     const bound = boundBinding(role);
     const boundCategory = boundCategoryBinding(category);
     if (bound && boundCategory) throw new Error("External task route and agent type do not match");
+    const sentinel = parseSentinel(spec.model);
     if (boundCategory) {
-      if (spec.model !== `${prefix}${boundCategory.backend}`) throw new Error("External task route and category do not match");
+      if (!sentinel || sentinel.backend !== boundCategory.backend) throw new Error("External task route and category do not match");
       const error = checkBoundCategory(canonical(category), {}, config(), modules, boundCategory, disabledBackends);
       if (error) throw new Error(error);
     } else {
       const routed = routedRole(role);
       if (!routed && !reserved(spec.model)) return false;
-      if (!routed || spec.model !== `${prefix}${bound?.backend ?? role}`) throw new Error("External task route and agent type do not match");
+      if (!routed || !sentinel || sentinel.backend !== (bound?.backend ?? role)) throw new Error("External task route and agent type do not match");
       const error = bound
         ? checkBoundRole(role, {}, agents, config(), modules, bound, disabledBackends)
         : checkRole(role, {}, agents, config(), modules, manifestError, disabledBackends);
@@ -319,10 +374,25 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
     async function startStaged(spec) {
       if (validateSpec(spec)) {
         if (mode !== "in-process") throw new Error("External subagents cannot run in process mode");
+        const oneShotModel = parseSentinel(spec.model)?.modelId;
         const bound = boundBinding(spec.agentType) ?? boundCategoryBinding(spec.category);
-        if (bound) return childFor(spec, { modulePath: modules[bound.backend], modelOverride: bound.model ?? undefined,
-          bound: true, reasoningOverride: bound.reasoning, openJournal });
-        return childFor(spec, { modulePath: modules[spec.agentType], modelOverride: managedModels[spec.agentType] ?? undefined, openJournal });
+        if (bound) {
+          const modelOverride = oneShotModel !== undefined ? oneShotModel : (bound.model ?? undefined);
+          // An explicit different one-shot model must not inherit saved Thinking for another model.
+          const reasoningOverride = oneShotModel !== undefined
+            ? (oneShotModel === bound.model ? bound.reasoning : undefined)
+            : bound.reasoning;
+          return childFor(spec, {
+            modulePath: modules[bound.backend], modelOverride,
+            bound: true, reasoningOverride, requireWireModel: oneShotModel !== undefined, openJournal,
+          });
+        }
+        return childFor(spec, {
+          modulePath: modules[spec.agentType],
+          modelOverride: oneShotModel !== undefined ? oneShotModel : (managedModels[spec.agentType] ?? undefined),
+          requireWireModel: oneShotModel !== undefined,
+          openJournal,
+        });
       }
       if (runner.startStaged) return runner.startStaged(spec);
       const child = await runner.start(spec);
@@ -355,6 +425,8 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
         const effectiveConfig = currentConfig ?? config();
         const error = checkBoundCategory(name, request, effectiveConfig, modules, bound, disabledBackends);
         if (error) return failure(error);
+        const oneShotModel = parseAcpModelRef(request.model)?.modelId;
+        const sentinel = encodeSentinel(bound.backend, oneShotModel);
         // Preferred (staged) path: validate existence and prompt-append
         // via the extracted native category helper without calling the
         // stock planner, so no native model-registry lookup, round-robin
@@ -366,7 +438,7 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
           return {
             kind: "resolved",
             plan: {
-              model: `${prefix}${bound.backend}`,
+              model: sentinel,
               category: info.category ?? name,
               agentExecutionMode: "in-process",
               ...(info.promptAppend !== undefined ? { promptAppend: info.promptAppend } : {}),
@@ -380,11 +452,11 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
         // from stock definitions without the model registry. The staged
         // bundle always provides categoryInfo, so this path never runs
         // at the actual OMO boundary.
-        const stockResult = stock(request, currentConfig);
+        const stockResult = stock(request.model === undefined ? request : { ...request, model: undefined }, currentConfig);
         if (stockResult.kind === "resolved") {
           const stockPlan = stockResult.plan ?? {};
           const plan = {
-            model: `${prefix}${bound.backend}`,
+            model: sentinel,
             category: stockPlan.category ?? name,
             agentExecutionMode: "in-process",
             ...(stockPlan.promptAppend !== undefined ? { promptAppend: stockPlan.promptAppend } : {}),
@@ -401,7 +473,7 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
         return {
           kind: "resolved",
           plan: {
-            model: `${prefix}${bound.backend}`,
+            model: sentinel,
             category: name,
             agentExecutionMode: "in-process",
             ...(promptAppend !== undefined ? { promptAppend } : {}),
@@ -415,11 +487,13 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
           ? checkBoundRole(role, request, agents, effectiveConfig, modules, bound, disabledBackends)
           : checkRole(role, request, agents, effectiveConfig, modules, manifestError, disabledBackends);
         if (error) return failure(error);
-        const result = resolve(role, `${prefix}${bound?.backend ?? role}`);
+        const oneShotModel = parseAcpModelRef(request.model)?.modelId;
+        const result = resolve(role, encodeSentinel(bound?.backend ?? role, oneShotModel));
         return result.kind === "resolved" ? { kind: "resolved", plan: { ...toPlan(result), agentExecutionMode: "in-process" } }
           : failure(`Cannot resolve ${bound ? "bound" : "external"} subagent ${role}`);
       }
       if (reserved(request.model)) return failure("External task routes cannot be used as models");
+      if (isAcpModelRef(request.model)) return failure("ACP model references require an ACP-routed target");
       const result = stock(request, currentConfig);
       return result.kind === "resolved" && reserved(result.plan.model) ? failure("External task routes cannot be used as models") : result;
     },

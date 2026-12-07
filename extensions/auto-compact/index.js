@@ -6,56 +6,49 @@ import { loadUserSettings, machineAction, resolveModelWindow, writeSettings } fr
 const tokens = (value) => new Intl.NumberFormat("en-US").format(value);
 const limitLabel = (count, window) => `${(100 * count / window).toFixed(1)}% · ${tokens(count)} tokens`;
 
-function choose(ui, text, config, model, window, used) {
+function usageBar(used, window, size = 24) {
+  const count = used == null ? 0 : Math.min(size, Math.max(0, Math.floor(size * used / window)));
+  return "━".repeat(count) + "─".repeat(size - count);
+}
+
+function choose(ui, picker, config, model, window, used) {
   const current = preview(config, model, window);
-  const options = [...new Set([40, 50, 60, 70, current.baseline].filter((p) => p <= current.baseline))]
-    .map((percent) => ({ label: `${percent}%`, percent }));
-  options.push({ label: "自定义", custom: true }, { label: "移除本模型覆盖" });
-  return ui.custom((host, theme, _keys, done) => {
-    // Start on the current setting so the destructive reset is never the default.
-    let selected = options.findIndex((option) => option.percent !== undefined &&
-      preview(setLimit({ compaction: config }, model, window, option.percent).compaction ?? {}, model, window).limit ===
-        current.limit);
-    if (selected < 0) selected = options.findIndex((option) => option.custom);
-    return {
-      render(width) {
-        const option = options[selected];
-        const candidate = option.custom ? current : preview(
-          setLimit({ compaction: config }, model, window, option.percent).compaction ?? {}, model, window,
-        );
-        const size = Math.max(1, Math.min(width - 9, 36));
-        const count = Math.min(size, Math.max(0, Math.floor(size * (used ?? 0) / window)));
-        const bar = theme.fg("accent", "━".repeat(count)) + theme.fg("dim", "─".repeat(size - count));
-        return [
-          theme.bold(theme.fg("accent", "Auto-Compact  /  提前压缩")),
-          theme.fg("muted", model),
-          "",
-          `用量  ${bar}  ${used == null ? "未知" : `${(100 * used / window).toFixed(1)}%`}`,
-          `窗口  ${tokens(window)} tokens  ·  引擎自适应基准 ${current.baseline}%`,
-          `当前  ${limitLabel(current.limit, window)}  ·  ${current.override == null ? "继承默认预留" : "模型覆盖"}`,
-          theme.fg("accent", `预览  ${option.custom ? `40–${current.baseline}% 可输入` : limitLabel(candidate.limit, window)}`),
-          "",
-          ...options.map(({ label, percent }, i) => {
-            const text = `${i === selected ? "›" : " "}  ${label}${percent === undefined ? "" : `  ·  ${tokens(Math.floor(window * percent / 100))} tokens`}`;
-            return i === selected ? theme.fg("accent", text) : text;
-          }),
-          "",
-          theme.fg("muted", "引擎可能更早压缩；增大预留也会影响响应和摘要预算。"),
-          theme.fg("dim", "↑↓ 预览  ·  Enter 选择  ·  Esc 取消"),
-        ].map((line) => text.truncateToWidth(line, width));
-      },
-      handleInput(data) {
-        if (text.matchesKey(data, text.Key.escape) || text.matchesKey(data, text.Key.ctrl("c"))) return done(undefined);
-        if (text.matchesKey(data, text.Key.enter)) return done(options[selected]);
-        if (text.matchesKey(data, text.Key.up)) selected = (selected + options.length - 1) % options.length;
-        if (text.matchesKey(data, text.Key.down)) selected = (selected + 1) % options.length;
-        host.requestRender();
-      },
-    };
+  const presetOptions = [...new Set([40, 50, 60, 70, current.baseline].filter((p) => p <= current.baseline))]
+    .map((percent) => {
+      const candidate = preview(setLimit({ compaction: config }, model, window, percent).compaction ?? {}, model, window);
+      const isCurrent = candidate.limit === current.limit;
+      return {
+        percent,
+        isCurrent,
+        label: `${percent}%${isCurrent ? " (当前)" : ""}  ·  边界 ${limitLabel(candidate.limit, window)}  ·  预留 ${tokens(candidate.reserve)}`,
+      };
+    });
+  const matchedPreset = presetOptions.find((option) => option.isCurrent);
+  const customOption = {
+    custom: true,
+    label: `自定义${!matchedPreset && current.override != null ? " (当前)" : ""}  ·  输入 40–${current.baseline}% 整数百分比`,
+  };
+  const resetCandidate = preview(setLimit({ compaction: config }, model, window, undefined).compaction ?? {}, model, window);
+  const resetOption = {
+    label: `移除本模型覆盖  ·  ${current.override == null ? `当前无覆盖 (${limitLabel(resetCandidate.limit, window)})` : `恢复 ${limitLabel(resetCandidate.limit, window)}`}`,
+  };
+  const options = [...presetOptions, customOption, resetOption];
+  // Start on the current setting so the destructive reset is never the default.
+  const initial = matchedPreset ?? customOption;
+  return picker.pickList(ui, {
+    title: "Auto-Compact / 提前压缩",
+    details: [
+      `模型  ${model}  ·  窗口 ${tokens(window)} tokens（基准 ${current.baseline}%）`,
+      `用量  ${usageBar(used, window)}  ${used == null ? "未知" : `${(100 * used / window).toFixed(1)}% (${tokens(used)})`}`,
+      `当前  ${limitLabel(current.limit, window)}  ·  ${current.override == null ? "继承默认预留" : "模型覆盖"}`,
+      "引擎可能更早压缩；增大预留也会影响响应和摘要预算。",
+    ],
+    items: options.map((option) => ({ value: option, label: option.label })),
+    selected: initial,
   });
 }
 
-export function registerAutoCompact(pi, loadTerminal) {
+export function registerAutoCompact(pi, loadPicker = () => import("../subagent-model/model-picker.js")) {
   pi.registerCommand("auto-compact", {
     description: "查看上下文用量并调整当前模型的提前压缩线",
     async handler(args, ctx) {
@@ -76,6 +69,7 @@ export function registerAutoCompact(pi, loadTerminal) {
         ctx.ui.notify("当前模型没有已知的上下文窗口。", "warning");
         return;
       }
+      if (typeof ctx.ui?.custom !== "function") return;
       const model = `${ctx.model.provider}/${ctx.model.id}`;
       let settings;
       try {
@@ -87,8 +81,8 @@ export function registerAutoCompact(pi, loadTerminal) {
       }
       const config = settings.value.compaction ?? {};
       try {
-        const text = await loadTerminal();
-        const option = await choose(ctx.ui, text, config, model, window, usage?.tokens);
+        const picker = await loadPicker();
+        const option = await choose(ctx.ui, picker, config, model, window, usage?.tokens);
         if (!option) return;
         let percent = option.percent;
         if (option.custom) {
@@ -113,5 +107,5 @@ export function registerAutoCompact(pi, loadTerminal) {
 }
 
 export default function autoCompact(pi) {
-  registerAutoCompact(pi, () => import("@earendil-works/pi-tui"));
+  registerAutoCompact(pi);
 }

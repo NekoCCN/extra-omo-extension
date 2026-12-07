@@ -117,3 +117,121 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("CLI exposes prompts and executes list, add, get, update, remove via the real extension receipt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-ext-prompts-cli-"));
+  try {
+    const help = await exec(process.execPath, [cli, "--help"], { timeout: 5000 });
+    expect(help.stdout).toContain("prompts");
+
+    const agentDir = join(root, "agent");
+    const host = join(root, "real-prompts-host.mjs");
+    await writeFile(host, `import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const send = (value) => console.log(JSON.stringify(value));
+const args = process.argv.slice(2);
+const extPath = args[args.indexOf("--extension") + 1];
+const commands = new Map();
+const { default: register } = await import(pathToFileURL(extPath).href);
+register({
+  sessionKind: "interactive",
+  registerCommand: (name, spec) => commands.set(name, spec),
+  on: () => {},
+});
+
+const rejectUi = (method) => () => {
+  send({ type: "extension_ui_request", method });
+  throw new Error("unexpected interactive UI request: " + method);
+};
+const ctx = {
+  agentDir: ${JSON.stringify(agentDir)},
+  mode: "rpc",
+  hasUI: false,
+  ui: {
+    notify: (message) => send({ type: "extension_ui_request", method: "notify", message }),
+    custom: rejectUi("custom"),
+    select: rejectUi("select"),
+    input: rejectUi("input"),
+    editor: rejectUi("editor"),
+    confirm: rejectUi("confirm"),
+  },
+};
+
+createInterface({ input: process.stdin }).on("line", async (line) => {
+  const req = JSON.parse(line);
+  const response = { type: "response", id: req.id, command: req.type, success: true };
+  if (req.type === "get_commands") {
+    send({ ...response, data: { commands: [...commands.keys()].map((name) => ({ name, source: "extension" })) } });
+    return;
+  }
+  if (req.type === "prompt" && req.message.startsWith("/prompts ")) {
+    await commands.get("prompts").handler(req.message.slice("/prompts ".length), ctx);
+    send(response);
+    return;
+  }
+  process.exit(3);
+});
+`);
+
+    const runCli = (extraArgs) => exec(process.execPath, [cli, "prompts", "--omo", host, ...extraArgs], { timeout: 5000 }).then(
+      ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+      ({ stdout, stderr, code }) => ({ code, stdout, stderr }),
+    );
+
+    const emptyList = await runCli([]);
+    expect(emptyList).toEqual({ code: 0, stdout: "Prompts\n  No saved prompts.\n", stderr: "" });
+
+    const added = await runCli(["--data", '{"action":"add","name":"brief","text":"Line 1\\nLine 2"}', "--json"]);
+    expect(added.code).toBe(0);
+    expect(JSON.parse(added.stdout)).toEqual({
+      version: 1,
+      command: "prompts",
+      ok: true,
+      result: { prompt: { name: "brief", text: "Line 1\nLine 2", mode: "start-and-compact", enabled: false } },
+    });
+
+    const updated = await runCli(["--data", '{"action":"update","name":"brief","enabled":true,"mode":"always"}', "--json"]);
+    expect(updated.code).toBe(0);
+    expect(JSON.parse(updated.stdout)).toEqual({
+      version: 1,
+      command: "prompts",
+      ok: true,
+      result: { prompt: { name: "brief", text: "Line 1\nLine 2", mode: "always", enabled: true } },
+    });
+
+    const listedJson = await runCli(["--data", '{"action":"list"}', "--json"]);
+    expect(listedJson.code).toBe(0);
+    expect(JSON.parse(listedJson.stdout)).toEqual({
+      version: 1,
+      command: "prompts",
+      ok: true,
+      result: { prompts: [{ name: "brief", mode: "always", enabled: true }] },
+    });
+
+    const listedText = await runCli([]);
+    expect(listedText).toEqual({ code: 0, stdout: "Prompts\n  brief  ·  enabled  ·  always\n", stderr: "" });
+
+    const gotText = await runCli(["--data", '{"action":"get","name":"brief"}']);
+    expect(gotText.code).toBe(0);
+    expect(gotText.stdout).toContain("Prompt           brief");
+    expect(gotText.stdout).toContain("Enabled          yes");
+    expect(gotText.stdout).toContain("Schedule         always");
+    expect(gotText.stdout).toContain("  Text\n    Line 1\n    Line 2");
+
+    const unconfirmedRemove = await runCli(["--data", '{"action":"remove","name":"brief"}', "--json"]);
+    expect(unconfirmedRemove.code).toBe(1);
+    expect(JSON.parse(unconfirmedRemove.stdout)).toMatchObject({
+      version: 1,
+      command: "prompts",
+      ok: false,
+      error: { code: "confirmation_required" },
+    });
+
+    const removedText = await runCli(["--data", '{"action":"remove","name":"brief","confirm":true}']);
+    expect(removedText.code).toBe(0);
+    expect(removedText.stdout).toMatch(/^Prompts\n\s+Removed\s+brief\n$/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

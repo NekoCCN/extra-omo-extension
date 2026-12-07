@@ -46,7 +46,14 @@ function createHost({ agentDir, branch = [], spawnedBy, sessionKind = "interacti
     sessionManager: {
       getHeader: () => ({ spawnedBy }), getBranch: createAsyncBranchReader(branch),
     },
-    ui: { notify: (text, level) => notices.push({ text, level }) },
+    ui: {
+      notify: (text, level) => notices.push({ text, level }),
+      custom: () => { throw new Error("unexpected ui.custom call"); },
+      select: () => { throw new Error("unexpected ui.select call"); },
+      input: () => { throw new Error("unexpected ui.input call"); },
+      editor: () => { throw new Error("unexpected ui.editor call"); },
+      confirm: () => { throw new Error("unexpected ui.confirm call"); },
+    },
   };
   async function command(args = "") {
     const entry = commands.get("prompts");
@@ -127,6 +134,16 @@ test.each([
   expect(emitted).toHaveLength(1);
   expect(emitted[0].level).toBe("warning");
   expect(existsSync(join(agentDir, "prompts.json"))).toBe(false);
+});
+
+test("RPC and --json calls never display UI even when hasUI is true", async () => {
+  const agentDir = await makeAgentDir();
+  for (const opts of [{ mode: "rpc", hasUI: false }, { mode: "rpc", hasUI: true }, { mode: "tui", hasUI: true }]) {
+    const host = createHost({ agentDir, ...opts });
+    expect(await host.rpc({ action: "list" })).toMatchObject({ ok: true, command: "prompts" });
+    expect(await host.rpc({ action: "add", name: `p-${opts.mode}-${opts.hasUI}`, text: "Keep concise." }))
+      .toMatchObject({ ok: true, command: "prompts", result: { prompt: { enabled: false } } });
+  }
 });
 
 test("plain TUI invocation lazily imports managePromptUi from ./ui.js", async () => {

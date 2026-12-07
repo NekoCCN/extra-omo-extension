@@ -31,7 +31,7 @@ Earlier TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11
 
 | Extension | What you get |
 | --- | --- |
-| `acp-model` | Browse advertised ACP models, set direct-role defaults, enable/disable backends, and run preflight or confirmed verification. |
+| `acp-model` | Search advertised ACP models across backends (`模型列表`), expose the read-only `acp_models` discovery tool, set direct-role defaults, enable/disable backends, and run preflight or confirmed verification. |
 | `agent-detail-style` | Open an **AGENTS** row and scroll its fixed-size popup. Fold long replies and tool groups separately. |
 | `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
 | `subagent-model` | Edit native routes and manage per-role/category ACP bindings and opted-in direct external defaults with `/subagent-model`. |
@@ -66,7 +66,7 @@ Use `/acp-model` (included in `package.json`) to manage ACP backends declared in
 Key boundaries for `/acp-model` and `/subagent-model`:
 
 - **Manifest enablement vs. native role registration:** Enabling or disabling a backend in `/acp-model` updates `disabledBackends` in the ACP manifest and is separate from native OmO role registration (`omo.json`). A disabled backend remains registered in the manifest, so direct external roles and bound native roles/categories fail closed instead of falling back to native routing; `/subagent-model` blocks new bindings to disabled backends while preserving inspection and clearing of existing bindings.
-- **Direct role defaults vs. per-role/category bindings:** `/acp-model` sets the default model (`managedModels`) for direct external roles (`external-*`), whereas explicit per-role (`roleBindings`) and per-category (`categoryBindings`) ACP bindings are managed separately in `/subagent-model`.
+- **Direct role defaults vs. per-role/category bindings vs. one-shot dispatch:** `/acp-model` sets the default model (`managedModels`) for direct external roles (`external-*`), whereas explicit per-role (`roleBindings`) and per-category (`categoryBindings`) ACP bindings are managed separately in `/subagent-model`. For a single Task or DAG node on an ACP-routed target (direct external role, bound native role, or bound native category), pass `model: "acp:<external-role>/<exact-model-id>"` (discover exact refs via `/acp-model` `模型列表`, `action: "models"`, or the read-only `acp_models` tool); it preserves slashes, drops saved Thinking for a different model, leaves defaults unchanged, never writes the manifest or registers in `/model`, and fails closed before prompt on disabled, unbound, unsupported, or unconfirmed selections. See [one-shot ACP model dispatch](docs/interfaces.md#one-shot-acp-model-dispatch-task-and-dag).
 - **Advertised models & scope:** Discovery and selection show only the model IDs currently advertised by each adapter during preflight, not every vendor model. ACP model management does not add models to OmO's startup/native model registry or change the main session's default model.
 - **Preflight vs. confirmed verification:** Listing, model discovery, and default health checks send no model prompt. Only explicit verification (`verify: true` with `confirm: true` in RPC/CLI, or confirming Verify in the TUI) sends one model prompt and may incur cost.
 - **Restart required:** Saved manifest edits (`set`, `enable`, `disable`, and ACP bindings) apply only in a newly started staged OmO runtime (restart OmO).

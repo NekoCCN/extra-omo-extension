@@ -1,43 +1,59 @@
-import { expect, test } from "bun:test";
-import planningGuide, { pickModeWith, stepModeIndex, visibleCells } from "./index.js";
+import { expect, mock, test } from "bun:test";
+import planningGuide from "./index.js";
 import { commandPrefix } from "../shared/command.js";
 
-const stubTui = {
-  Key: { up: "up", down: "down", enter: "enter", escape: "escape", ctrl: (name) => `ctrl-${name}` },
+const stubTheme = { bold: (text) => text, fg: (_role, text) => text, bg: (_role, text) => text };
+const keys = { up: "\x1b[A", down: "\x1b[B", enter: "\r", escape: "\x1b" };
+mock.module("@earendil-works/pi-tui", () => ({
+  Input: class {},
+  Key: { ...keys, pageUp: "pageUp", pageDown: "pageDown", ctrl: (key) => `ctrl-${key}` },
   matchesKey: (data, key) => data === key,
-  truncateToWidth: (text, width) => String(text).slice(0, width),
-};
-const stubTheme = { bold: (text) => text, fg: (_role, text) => text };
+  visibleWidth: (line) => [...line].length,
+  truncateToWidth: (line, width) => [...line].slice(0, width).join(""),
+  wrapTextWithAnsi: (line) => [line],
+}));
 
-async function runPicker({ start = "omo", inputs = [], width = 40 } = {}) {
-  let current = start;
+async function runPicker({ start = "omo", inputs = [], width = 40, columns } = {}) {
+  const commands = new Map();
   const saved = [];
   const notices = [];
   let view;
   let picked;
   let settled = false;
   const ctx = {
+    mode: "tui",
+    hasUI: true,
     sessionManager: { getHeader: () => ({}), getSessionId: () => "root" },
     ui: {
       notify: (text) => notices.push(text),
       custom: async (build) => {
-        view = build({ requestRender() {} }, stubTheme, {}, (choice) => {
+        view = build({ terminal: { rows: 30, columns }, requestRender() {} }, stubTheme, {}, (choice) => {
           picked = choice;
           settled = true;
           return choice;
         });
         for (const input of inputs) {
-          view.handleInput(input);
+          view.handleInput(keys[input]);
           if (settled) break;
         }
         return picked;
       },
     },
   };
-  await pickModeWith({
-    ctx, tui: stubTui, getMode: () => current, setMode: (value) => { saved.push(value); current = value; },
+  planningGuide({
+    on() {},
+    registerTool() {},
+    registerCommand(name, command) { commands.set(name, command); },
+    appendEntry(_type, { mode }) { saved.push(mode); },
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    setActiveTools() {},
   });
-  return { current, saved, notices, render: (w = width) => view.render(w) };
+  const command = commands.get("mode");
+  await command.handler(start, ctx);
+  saved.length = 0;
+  await command.handler("", ctx);
+  return { current: saved.at(-1) ?? start, saved, notices, render: (w = width) => view.render(w) };
 }
 
 function machineHost({ spawnedBy, entries = [], tuiWithoutCustom = false } = {}) {
@@ -205,15 +221,22 @@ test("picker keys move with wrap-around, enter selects, escape keeps the mode", 
 test("picker renders within the requested width", async () => {
   const seen = await runPicker({ start: "omo" });
   for (const line of seen.render(28)) {
-    expect(visibleCells(line)).toBeLessThanOrEqual(28);
+    expect([...line].length).toBeLessThanOrEqual(28);
   }
   expect(seen.render(28).join("\n")).toContain("Enter");
 });
 
-test("selection steps wrap and cell width ignores ANSI escapes", () => {
-  expect(stepModeIndex(0, -1, 3)).toBe(2);
-  expect(stepModeIndex(2, 1, 3)).toBe(0);
-  expect(visibleCells("\u001b[31mhi\u001b[0m")).toBe(2);
+test("picker keeps its right border on screen when the host offers a wider canvas", async () => {
+  const seen = await runPicker({ columns: 55 });
+  const lines = seen.render(86);
+  expect([...lines[0]]).toHaveLength(55);
+  expect(lines[0]).toEndWith("╮");
+  expect(lines.at(-1)).toEndWith("╯");
+});
+
+test("picker wraps from the last mode to the first", async () => {
+  const seen = await runPicker({ start: "bot", inputs: ["down", "enter"] });
+  expect(seen.saved).toEqual(["omo"]);
 });
 
 test("a TUI without a custom view falls back to the legacy notice", async () => {

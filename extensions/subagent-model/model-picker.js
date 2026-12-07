@@ -77,7 +77,7 @@ export function pickModel(ui, models, routeName, initialQuery) {
   });
 }
 
-export function pickList(ui, { title, items, search = false, initialQuery = "", selected: initial, details = [] }) {
+export function pickList(ui, { title, items, search = false, initialQuery = "", selected: initial, details = [], wrap = false }) {
   return ui.custom((tui, theme, _keybindings, done) => {
     const input = search ? new Input({ prompt: "⌕ ", placeholder: "输入即筛选",
       placeholderStyle: (text) => theme.fg("muted", text) }) : undefined;
@@ -96,7 +96,7 @@ export function pickList(ui, { title, items, search = false, initialQuery = "", 
       set focused(value) { if (input) input.focused = value; },
       invalidate() { input?.invalidate(); },
       render(width) {
-        const columns = Math.max(0, Math.min(width, 86));
+        const columns = Math.max(0, Math.min(width, tui.terminal.columns ?? width, 86));
         if (columns < 15 || tui.terminal.rows < 8) return [truncateToWidth("Esc 关闭 · 终端过小", columns)];
         const bodyWidth = columns - 4;
         const shownDetails = details.slice(0, Math.max(0, tui.terminal.rows - 8));
@@ -133,7 +133,12 @@ export function pickList(ui, { title, items, search = false, initialQuery = "", 
         }
         const motion = [[Key.up, -1], [Key.down, 1], [Key.pageUp, -page], [Key.pageDown, page]]
           .find(([key]) => matchesKey(data, key));
-        if (motion) selected = Math.max(0, Math.min(matches.length - 1, selected + motion[1]));
+        if (motion) {
+          const [key, step] = motion;
+          selected = wrap && matches.length && (key === Key.up || key === Key.down)
+            ? (selected + step + matches.length) % matches.length
+            : Math.max(0, Math.min(matches.length - 1, selected + step));
+        }
         else if (input) {
           const previous = input.getValue();
           input.handleInput(data);
