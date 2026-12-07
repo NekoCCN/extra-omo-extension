@@ -68,10 +68,12 @@ export const { adapterVersion, supportsModelOverride, supportsReasoningOverride,
     ...(extraManifest.disabledBackends ? { disabledBackends: extraManifest.disabledBackends } : {}),
   }));
   const commands = new Map();
+  const tools = new Map();
   const notices = [];
   acpagent({
     on: () => {},
     registerCommand: (name, spec) => commands.set(name, spec),
+    registerTool: (tool) => tools.set(tool.name, tool),
   });
   const ctx = {
     mode: "rpc", hasUI: false, cwd: dir,
@@ -139,7 +141,7 @@ export const { adapterVersion, supportsModelOverride, supportsReasoningOverride,
     });
     return JSON.parse(stdout);
   }
-  return { rpc, runTui, ctx, dir, wrapper, broken, manifestPath, promptLog, notices, commands };
+  return { rpc, runTui, ctx, dir, wrapper, broken, manifestPath, promptLog, notices, commands, tools };
 }
 
 test("registers only the acp-model command", () => {
@@ -462,5 +464,279 @@ test("acp-model set writes managed defaults, rejects read-only roles and confirm
     const spec = h.commands.get("acp-model");
     await spec.handler("", h.ctx);
     expect(h.notices.some((n) => n.level === "warning" && n.text.includes("/acp-model --json"))).toBe(true);
+  } finally { await rm(h.dir, { recursive: true, force: true }); }
+});
+
+test("acp-model models returns exact refs, one-shot selectability without managedModels, and non-selectable diagnostics", async () => {
+  const h = await host();
+  try {
+    const slashOverride = join(h.dir, "slash-override.mjs");
+    const readonlyReady = join(h.dir, "readonly-ready.mjs");
+    const authRequired = join(h.dir, "auth-required.mjs");
+    const emptyReady = join(h.dir, "empty-ready.mjs");
+    await writeFile(slashOverride, `export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  return {
+    backend: "generic", status: "ready", stage: "ready",
+    secret: "TOP_SECRET_TOKEN",
+    model: {
+      configured: null, selected: "openrouter/anthropic/claude-sonnet-4", match: "not_configured",
+      choices: [
+        { id: "openrouter/anthropic/claude-sonnet-4", label: "Claude Sonnet 4" },
+        { id: "bad model id", label: "Has Whitespace" },
+        { id: "/private/key-path", label: "/private/key-path" },
+      ],
+    },
+  };
+}`);
+    await writeFile(readonlyReady, `export const adapterVersion = 2;
+export const supportsModelOverride = false;
+export async function probe() {
+  return {
+    backend: "generic", status: "ready", stage: "ready",
+    model: { configured: null, selected: "ro-1", match: "not_configured", choices: [{ id: "ro-1", label: "Read Only One" }] },
+  };
+}`);
+    await writeFile(authRequired, `export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  return {
+    backend: "generic", status: "auth_required", auth: "required", stage: "session",
+    model: { configured: null, selected: null, match: "unknown", choices: [{ id: "gated-1", label: "Gated" }] },
+  };
+}`);
+    await writeFile(emptyReady, `export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  return { backend: "generic", status: "ready", stage: "ready", model: { configured: null, selected: null, match: "not_configured", choices: [] } };
+}`);
+    await writeFile(h.manifestPath, JSON.stringify({
+      version: 1,
+      roles: {
+        "external-slash": slashOverride,
+        "external-ro": readonlyReady,
+        "external-auth": authRequired,
+        "external-empty": emptyReady,
+        "external-disabled": slashOverride,
+      },
+      disabledBackends: { "external-disabled": true },
+    }));
+
+    const out = await h.rpc({ action: "models" });
+    expect(out.ok).toBe(true);
+    expect(out.result.roles.map((r) => r.role)).toEqual(["external-auth", "external-empty", "external-ro", "external-slash"]);
+
+    const slash = out.result.roles.find((r) => r.role === "external-slash");
+    expect(slash.managed).toBe(false);
+    expect(slash.supportsModelOverride).toBe(true);
+    expect(slash.models).toEqual([
+      {
+        id: "openrouter/anthropic/claude-sonnet-4",
+        label: "Claude Sonnet 4",
+        ref: "acp:external-slash/openrouter/anthropic/claude-sonnet-4",
+        selectable: true,
+      },
+      {
+        id: "bad model id",
+        label: "Has Whitespace",
+        ref: null,
+        selectable: false,
+        reason: "non_portable_model_id",
+      },
+      {
+        id: "[redacted]",
+        label: "[redacted]",
+        ref: null,
+        selectable: false,
+        reason: "non_portable_model_id",
+      },
+    ]);
+    expect(JSON.stringify(out)).not.toContain("TOP_SECRET_TOKEN");
+    expect(JSON.stringify(out)).not.toContain("/private/key-path");
+
+    const ro = out.result.roles.find((r) => r.role === "external-ro");
+    expect(ro.models).toEqual([
+      {
+        id: "ro-1",
+        label: "Read Only One",
+        ref: "acp:external-ro/ro-1",
+        selectable: false,
+        reason: "override_unsupported",
+      },
+    ]);
+
+    const auth = out.result.roles.find((r) => r.role === "external-auth");
+    expect(auth.models).toEqual([
+      {
+        id: "gated-1",
+        label: "Gated",
+        ref: "acp:external-auth/gated-1",
+        selectable: false,
+        reason: "auth_required",
+      },
+    ]);
+
+    const empty = out.result.roles.find((r) => r.role === "external-empty");
+    expect(empty.status).toBe("ready");
+    expect(empty.models).toEqual([]);
+
+    const disabled = await h.rpc({ action: "models", role: "external-disabled" });
+    expect(disabled.ok).toBe(true);
+    expect(disabled.result.enabled).toBe(false);
+    expect(disabled.result.models[0]).toMatchObject({
+      ref: "acp:external-disabled/openrouter/anthropic/claude-sonnet-4",
+      selectable: false,
+      reason: "backend_disabled",
+    });
+    expect(await readFile(h.promptLog, "utf8").catch((error) => error.code)).toBe("ENOENT");
+  } finally { await rm(h.dir, { recursive: true, force: true }); }
+});
+
+test("acp-model TUI first screen provides searchable 模型列表 cross-backend catalogue without writing or probing disabled backends", async () => {
+  const h = await host();
+  try {
+    const readonlyReady = join(h.dir, "readonly-ready.mjs");
+    const emptyReady = join(h.dir, "empty-ready.mjs");
+    const disabledProbeMarker = join(h.dir, "disabled-probed.log");
+    const disabledSpy = join(h.dir, "disabled-spy.mjs");
+    await writeFile(readonlyReady, `export const adapterVersion = 2;
+export const supportsModelOverride = false;
+export async function probe() {
+  return { backend: "generic", status: "ready", stage: "ready", model: { configured: null, selected: "ro-1", match: "not_configured", choices: [{ id: "ro-1", label: "Read Only One" }] } };
+}`);
+    await writeFile(emptyReady, `export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  return { backend: "generic", status: "ready", stage: "ready", model: { configured: null, selected: null, match: "not_configured", choices: [] } };
+}`);
+    await writeFile(disabledSpy, `import { writeFileSync } from "node:fs";
+export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  writeFileSync(${JSON.stringify(disabledProbeMarker)}, "probed");
+  return { backend: "generic", status: "ready", stage: "ready", model: { choices: [{ id: "secret-m" }] } };
+}`);
+    await writeFile(h.manifestPath, JSON.stringify({
+      version: 1,
+      roles: {
+        "external-fixture": h.wrapper,
+        "external-ro": readonlyReady,
+        "external-empty": emptyReady,
+        "external-broken": h.broken,
+        "external-disabled": disabledSpy,
+      },
+      disabledBackends: { "external-disabled": true },
+    }));
+    const beforeManifest = await readFile(h.manifestPath, "utf8");
+
+    const ui = await h.runTui({
+      picks: [
+        { value: "all_models" },
+        { value: "acp:external-fixture/m1" },
+        { value: "all_models" },
+        { value: "acp:external-ro/ro-1" },
+      ],
+    });
+
+    const firstMenu = ui.menus[0];
+    expect(firstMenu.search).toBe(true);
+    expect(firstMenu.items[0].value).toBe("all_models");
+    expect(firstMenu.items[0].label).toContain("模型列表");
+    expect(firstMenu.items.find((i) => i.value === "external-disabled").label).toContain("已禁用");
+
+    const catalogueMenu = ui.menus[1];
+    expect(catalogueMenu.title).toBe("模型列表");
+    expect(catalogueMenu.search).toBe(true);
+    expect(catalogueMenu.details.join("\n")).toContain("已跳过 1 个已禁用后端");
+    const labels = catalogueMenu.items.map((i) => i.label);
+    expect(labels.some((l) => l.includes("acp:external-fixture/m1") && l.includes("可单次派发"))).toBe(true);
+    expect(labels.some((l) => l.includes("acp:external-ro/ro-1") && l.includes("仅只读通告"))).toBe(true);
+    expect(labels.some((l) => l.includes("external-empty") && l.includes("无已通告模型"))).toBe(true);
+    expect(labels.some((l) => l.includes("external-broken") && l.includes("unavailable"))).toBe(true);
+    expect(labels.some((l) => l.includes("external-disabled") || l.includes("secret-m"))).toBe(false);
+
+    expect(ui.notifications.some((n) => n.level !== "error" && n.message.includes("acp:external-fixture/m1"))).toBe(true);
+    expect(ui.notifications.some((n) => n.type === "warning" && n.message.includes("acp:external-ro/ro-1"))).toBe(true);
+    expect(await readFile(disabledProbeMarker, "utf8").catch((error) => error.code)).toBe("ENOENT");
+    expect(await readFile(h.promptLog, "utf8").catch((error) => error.code)).toBe("ENOENT");
+    expect(await readFile(h.manifestPath, "utf8")).toBe(beforeManifest);
+  } finally { await rm(h.dir, { recursive: true, force: true }); }
+});
+
+test("registers read-only acp_models tool for Task/DAG discovery without model prompt or secrets", async () => {
+  const h = await host();
+  try {
+    const tool = h.tools.get("acp_models");
+    expect(tool).toBeDefined();
+    expect(tool.runs).toBe("brain");
+    expect(tool.parameters).toMatchObject({
+      type: "object",
+      additionalProperties: false,
+      properties: { backend: { type: "string" } },
+    });
+
+    const large = join(h.dir, "large.mjs");
+    const readonlyReady = join(h.dir, "readonly-ready.mjs");
+    await writeFile(large, `export const adapterVersion = 2;
+export const supportsModelOverride = true;
+export async function probe() {
+  const choices = Array.from({ length: 60 }, (_, idx) => ({ id: "model-" + idx, label: "Model " + idx }));
+  return { backend: "generic", status: "ready", stage: "ready", secret: "ADAPTER_SECRET",
+    model: { configured: null, selected: "model-55", match: "not_configured", choices } };
+}`);
+    await writeFile(readonlyReady, `export const adapterVersion = 2;
+export const supportsModelOverride = false;
+export async function probe() {
+  return { backend: "generic", status: "ready", stage: "ready",
+    model: { configured: null, selected: "ro-1", match: "not_configured", choices: [{ id: "ro-1", label: "RO 1" }] } };
+}`);
+    await writeFile(h.manifestPath, JSON.stringify({
+      version: 1,
+      roles: {
+        "external-fixture": h.wrapper,
+        "external-ro": readonlyReady,
+        "external-large": large,
+        "external-broken": h.broken,
+        "external-disabled": h.wrapper,
+      },
+      disabledBackends: { "external-disabled": true },
+    }));
+
+    const all = await tool.execute("t1", {}, undefined, undefined, h.ctx);
+    expect(all.isError).toBeFalsy();
+    const allText = all.content.map((c) => c.text).join("\n");
+    expect(allText).toContain("acp:external-fixture/m1");
+    expect(allText).toContain("[selectable");
+    expect(allText).toContain("acp:external-ro/ro-1");
+    expect(allText).toContain("[read-only: override_unsupported]");
+    expect(allText).toContain("external-broken");
+    expect(allText).toContain("unavailable");
+    expect(allText).not.toContain("external-disabled");
+    expect(allText).not.toContain("ADAPTER_SECRET");
+    expect(allText).not.toContain(h.manifestPath);
+    expect(allText).not.toContain(h.wrapper);
+    expect(allText).toContain("acp:external-large/model-55");
+    expect(all.details.truncated).toBe(true);
+    expect(all.details.roles.find((r) => r.role === "external-large").models.length).toBeLessThanOrEqual(40);
+    expect(all.details.roles.find((r) => r.role === "external-large").models.some((m) => m.id === "model-55")).toBe(true);
+
+    const byBackend = await tool.execute("t2", { backend: "fixture" }, undefined, undefined, h.ctx);
+    expect(byBackend.isError).toBeFalsy();
+    expect(byBackend.details.roles.map((r) => r.role)).toEqual(["external-fixture"]);
+    expect(byBackend.content[0].text).toContain("acp:external-fixture/m2");
+
+    const disabled = await tool.execute("t3", { backend: "external-disabled" }, undefined, undefined, h.ctx);
+    expect(disabled.isError).toBeFalsy();
+    expect(disabled.details.roles).toEqual([expect.objectContaining({ role: "external-disabled", enabled: false, status: "disabled", models: [] })]);
+    expect(disabled.content[0].text).toContain("disabled");
+
+    const unknown = await tool.execute("t4", { backend: "external-missing" }, undefined, undefined, h.ctx);
+    expect(unknown.isError).toBe(true);
+
+    const invalid = await tool.execute("t5", { backend: "", extra: true }, undefined, undefined, h.ctx);
+    expect(invalid.isError).toBe(true);
+
+    expect(await readFile(h.promptLog, "utf8").catch((error) => error.code)).toBe("ENOENT");
   } finally { await rm(h.dir, { recursive: true, force: true }); }
 });

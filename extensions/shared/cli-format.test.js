@@ -154,13 +154,43 @@ test("acp-model formatting shows enabled state, catalogue failures, and manifest
     command: "acp-model",
     result: {
       roles: [
-        { role: "external-a", status: "ready", selected: "m1", models: [{ id: "m1" }, { id: "m2" }] },
+        {
+          role: "external-a", status: "ready", selected: "m1", supportsModelOverride: true,
+          models: [
+            { id: "m1", ref: "acp:external-a/m1", selectable: true },
+            { id: "m2", ref: "acp:external-a/m2", selectable: true },
+          ],
+        },
+        {
+          role: "external-ro", status: "ready", selected: "ro-1", supportsModelOverride: false,
+          models: [{ id: "ro-1", ref: "acp:external-ro/ro-1", selectable: false, reason: "override_unsupported" }],
+        },
         { role: "external-c", status: "unavailable", auth: "required", errorCode: null, models: [] },
       ],
     },
   });
   expect(catalogue).toContain("external-a  ·  ready  ·  m1  ·  2 advertised");
+  expect(catalogue).toContain("acp:external-a/m1 [selectable]");
+  expect(catalogue).toContain("acp:external-ro/ro-1 [read-only: override_unsupported]");
   expect(catalogue).toContain("external-c  ·  unavailable");
+  expect(catalogue).toMatch(/Models\s+none/);
+
+  const single = formatReceipt({
+    ok: true,
+    command: "acp-model",
+    result: {
+      role: "external-ro",
+      enabled: true,
+      managed: false,
+      supportsModelOverride: false,
+      status: "ready",
+      configured: null,
+      selected: "ro-1",
+      models: [{ id: "ro-1", ref: "acp:external-ro/ro-1", selectable: false, reason: "override_unsupported" }],
+    },
+  });
+  expect(single).toMatch(/Override\s+read-only/);
+  expect(single).toContain("acp:external-ro/ro-1 [read-only: override_unsupported]");
 
   const toggled = formatReceipt({
     ok: true,
@@ -195,4 +225,53 @@ test("subagent-model formatting surfaces disabled external and bound backend sta
     },
   });
   expect(detail).toMatch(/ACP backend\s+disabled/);
+});
+
+test("prompts formatting covers list, get with multiline sanitization, remove, and errors without leaking list text", () => {
+  const emptyList = formatReceipt({ ok: true, command: "prompts", result: { prompts: [] } });
+  expect(emptyList).toBe("Prompts\n  No saved prompts.");
+
+  const list = formatReceipt({
+    ok: true,
+    command: "prompts",
+    result: {
+      prompts: [
+        { name: "brief", mode: "always", enabled: true },
+        { name: "review", mode: "start-and-compact", enabled: false },
+      ],
+    },
+  });
+  expect(list).toContain("Prompts");
+  expect(list).toContain("brief  ·  enabled  ·  always");
+  expect(list).toContain("review  ·  disabled  ·  start-and-compact");
+
+  const detail = formatReceipt({
+    ok: true,
+    command: "prompts",
+    result: {
+      prompt: { name: "review", mode: "start-and-compact", enabled: true, text: "Line \x1b[31mone\x1b[0m\n  Line two" },
+    },
+  });
+  expect(detail).toMatch(/Prompt\s+review/);
+  expect(detail).toMatch(/Enabled\s+yes/);
+  expect(detail).toMatch(/Schedule\s+start-and-compact/);
+  expect(detail).toContain("  Text\n    Line one\n      Line two");
+  expect(detail).not.toMatch(/\u001b/);
+
+  const singleLine = formatReceipt({
+    ok: true,
+    command: "prompts",
+    result: { prompt: { name: "brief", mode: "always", enabled: false, text: "Stay brief." } },
+  });
+  expect(singleLine).toMatch(/Text\s+Stay brief\./);
+
+  const removed = formatReceipt({ ok: true, command: "prompts", result: { removed: "brief" } });
+  expect(removed).toMatch(/Removed\s+brief/);
+
+  const err = formatReceipt({
+    ok: false,
+    command: "prompts",
+    error: { code: "confirmation_required", message: "The remove action requires confirm:true." },
+  });
+  expect(err).toBe("Error [confirmation_required]: The remove action requires confirm:true.");
 });

@@ -119,9 +119,11 @@ function patch(source) {
   // for active calls and clears it at turn end without forging an outcome.
   result = replaceOnce(result, "function pz(e,t,n,r=Date.now,i){let o,s,a,",
     "function pz(e,t,n,r=Date.now,i){let __acpActive=new Map,o,s,a,");
+  result = replaceOnce(result, "{resolvedModel:l,model:u}=t,c=0,p=!1,f=!0===i?.awaitingInput,m=n=>ZF({identity:WF({taskId:e,name:t.name,description:t.description,taskSummary:t.taskSummary}),target:KF({category:t.category,agentType:t.agentType,resolvedModel:l,model:u,fallbackCount:c}),",
+    "{resolvedModel:l,effectiveModel:__em,model:u}=t,c=0,p=!1,f=!0===i?.awaitingInput,m=n=>ZF({identity:WF({taskId:e,name:t.name,description:t.description,taskSummary:t.taskSummary}),target:KF({category:t.category,agentType:t.agentType,resolvedModel:l,effectiveModel:__em,model:u,fallbackCount:c}),");
   const toolProgress = 'if("tool_execution_start"===e.type&&"string"==typeof e.toolName)return o=mz';
   result = replaceOnce(result, toolProgress,
-    `if(!0===e.externalTool){if("completed"===e.status||"failed"===e.status)__acpActive.delete(e.toolCallId);else __acpActive.set(e.toolCallId,e.externalToolName??e.toolName);return o=[...__acpActive.values()].at(-1),!0}if("message_end"===e.type&&__acpActive.size>0)__acpActive.clear(),o=void 0;${toolProgress}`);
+    `if("external_subagent_model_confirmed"===e.type&&"string"==typeof e.message?.provider&&"string"==typeof e.message?.model)return __em={provider:e.message.provider,model_id:e.message.model,display:\`\${e.message.provider}/\${e.message.model}\`},!0;if(!0===e.externalTool){if("completed"===e.status||"failed"===e.status)__acpActive.delete(e.toolCallId);else __acpActive.set(e.toolCallId,e.externalToolName??e.toolName);return o=[...__acpActive.values()].at(-1),!0}if("message_end"===e.type&&__acpActive.size>0)__acpActive.clear(),o=void 0;${toolProgress}`);
   // M2 has already built this assistant payload; the event and final stay raw.
   const appendChildEvent = "void 0!==r&&e.appendEvent(t,r)}function C2(";
   result = replaceOnce(result, appendChildEvent,
@@ -152,12 +154,62 @@ function patch(source) {
   // the external-task/* sentinel; resolved_model is never touched.
   // Presentation-only carriage: prefer effective_model in the DAG line.
   result = replaceOnce(result, 'r=n?.resolved_model?.display??n?.model??("agent"===e.route.kind?e.route.model:void 0);',
-    'r=n?.effective_model?.display??n?.resolved_model?.display??n?.model??("agent"===e.route.kind?e.route.model:void 0);');
+    'r=n?.effective_model?.display??n?.resolved_model?.display??n?.model??e.route.model;');
   result = replaceOnce(result, 'childRecord:n.taskRecord},{name:"workflow",label:"Workflow",description:vle,parameters:gle,execute:(e,t)=>wle(i,t)',
-    'childRecord:n.taskRecord},{name:"workflow",label:"Workflow",description:vle,parameters:gle,execute:async(e,t)=>__omoAcpDagModels(await wle(i,t),n.taskRecord)');
+    'childRecord:n.taskRecord,externalBridge:t.externalBridge},{name:"workflow",label:"Workflow",description:vle,parameters:gle,execute:async(e,t)=>__omoAcpDagModels(await wle(i,t),n.taskRecord)');
   // Presentation-only carriage: prefer effective_model in the task list.
   result = replaceOnce(result, 'GF({category:e.category,agentType:e.subagent_type,resolvedModel:e.resolved_model,model:e.model})',
     'GF({category:e.category,agentType:e.subagent_type,resolvedModel:e.resolved_model,effectiveModel:e.effective_model,model:e.model})');
+  result = replaceOnce(result, 'GF({category:e.category,agentType:e.agent_type,resolvedModel:e.resolved_model,model:e.model})',
+    'GF({category:e.category,agentType:e.agent_type,resolvedModel:e.resolved_model,effectiveModel:e.effective_model,model:e.model})');
+  result = replaceOnce(result, '...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},status:t.status',
+    '...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},...void 0===t.effective_model?{}:{effective_model:t.effective_model},status:t.status');
+  result = replaceOnce(result, 'if("agent"===e.kind){let t=NF(e.agent);return void 0===e.model?`agent:${t}`:`agent:${t}(${NF(e.model)})`}return`category:${NF(e.category)}`',
+    'if("agent"===e.kind){let t=NF(e.agent);return void 0===e.model?`agent:${t}`:`agent:${t}(${NF(e.model)})`}return void 0===e.model?`category:${NF(e.category)}`:`category:${NF(e.category)}(${NF(e.model)})`');
+  result = replaceOnce(result, 'pz(i.task_id,{name:i.name,taskSummary:i.task_summary,description:i.description,category:i.category,agentType:i.agent_type,resolvedModel:i.resolved_model,model:i.model}',
+    'pz(i.task_id,{name:i.name,taskSummary:i.task_summary,description:i.description,category:i.category,agentType:i.agent_type,resolvedModel:i.resolved_model,effectiveModel:i.effective_model,model:i.model}');
+  result = replaceOnce(result, 'function G5(e){let{item:t,result:n}=e;return{..."category"===t.kind?{category:t.category}:{agentType:t.subagentType},...void 0===n.resolved_model?{}:{resolvedModel:n.resolved_model},',
+    'function G5(e){let{item:t,result:n}=e;return{..."category"===t.kind?{category:t.category}:{agentType:t.subagentType},...void 0===n.resolved_model?{}:{resolvedModel:n.resolved_model},...void 0===n.effective_model?{}:{effectiveModel:n.effective_model},');
+  // Allow explicit acp:<backend>/<model-id> overrides only on ACP-routed targets,
+  // and preserve model across DAG route persistence, fingerprinting, and recovery.
+  const acpModelHelp = "For an ACP-routed role or category, use acp_models to discover exact acp:<external-role>/<model-id> refs and pass one as model for this dispatch only.";
+  result = replaceOnce(result, "NEVER combine model with category: a category-routed task always takes its model from omo.json (categories.<name>.models), so passing both fails with invalid_arguments.",
+    `Ordinary category-routed tasks take their model from omo.json; do not pass an ordinary model alongside category. ${acpModelHelp}`);
+  for (const description of [
+    "Explicit model override, e.g. anthropic/claude-opus-4, for a custom omo.json agent named by subagent_type. Refused with category (categories.<name>.models routes it) and with a builtin agent such as explore, librarian, plan-consultant or plan-reviewer, which runs on its designated chain (agents.<name>.models routes it).",
+    "Model override for this task. Only valid when the item's effective target is a custom agent named by subagent_type; rejected with a category target or a builtin agent.",
+    "Explicit model override for a custom omo.json agent named by subagent_type; rejected alongside category or a builtin agent, which take their model from omo.json.",
+  ]) {
+    result = replaceOnce(result, description,
+      `An ordinary explicit model is only valid for a custom native agent named by subagent_type. ${acpModelHelp}`);
+  }
+  result = replaceOnce(result,
+    'function z8(e){let t=F8(e.category),n=F8(e.subagent_type);if(t&&n)return{kind:"error",error:{code:"both_targets",message:"Provide EITHER category OR subagent_type, not both. Remove one and retry."}};if(t&&F8(e.model))return{kind:"error",error:{code:"category_with_model",message:"Provide EITHER category OR model, never both. A category-routed task always takes its model from the omo.json category config; a call-site model override would silently bypass that routing. Remove model and retry, or configure categories.<name>.model or categories.<name>.models in omo.json."}};if(n&&F8(e.model)){let t=Yk(e.subagent_type.trim());if(Object.hasOwn(ma,t))return{kind:"error",error:{code:"agent_with_model",message:L8(t)}}}return F8(e.category)?{kind:"category",category:Qu(e.category.trim())}:F8(e.subagent_type)?{kind:"subagent_type",subagentType:e.subagent_type.trim()}:{kind:"error",error:{code:"no_target",message:\'You MUST provide EITHER category OR subagent_type. Omitting BOTH will FAIL. Example: task(category="quick", prompt="...") or task(subagent_type="plan-reviewer", prompt="...").\'}}}',
+    'function z8(e,b){let t=F8(e.category),n=F8(e.subagent_type),a=F8(e.model)&&e.model.trim().startsWith("acp:");if(t&&n)return{kind:"error",error:{code:"both_targets",message:"Provide EITHER category OR subagent_type, not both. Remove one and retry."}};if(t&&F8(e.model)&&!(a&&b?.isExternalCategoryRoute?.(Qu(e.category.trim()))))return{kind:"error",error:{code:"category_with_model",message:"Provide EITHER category OR model, never both. A category-routed task always takes its model from the omo.json category config; a call-site model override would silently bypass that routing. Remove model and retry, or configure categories.<name>.model or categories.<name>.models in omo.json."}};if(n&&F8(e.model)){let t=Yk(e.subagent_type.trim());if(Object.hasOwn(ma,t)&&!(a&&b?.isExternalRoute?.(e.subagent_type.trim())))return{kind:"error",error:{code:"agent_with_model",message:L8(t)}}}return F8(e.category)?{kind:"category",category:Qu(e.category.trim())}:F8(e.subagent_type)?{kind:"subagent_type",subagentType:e.subagent_type.trim()}:{kind:"error",error:{code:"no_target",message:\'You MUST provide EITHER category OR subagent_type. Omitting BOTH will FAIL. Example: task(category="quick", prompt="...") or task(subagent_type="plan-reviewer", prompt="...").\'}}}');
+  result = replaceOnce(result, 'let d=z8(n);if("error"===d.kind)return B8(d.error.message',
+    'let d=z8(n,e.externalBridge);if("error"===d.kind)return B8(d.error.message');
+  result = replaceOnce(result, 'let l=d.runInBackground,u=function(e){let t=U8(e)',
+    'let l=d.runInBackground,u=function(e,__b){let t=U8(e)');
+  result = replaceOnce(result, 'l=z8({category:s,subagent_type:a,model:d});',
+    'l=z8({category:s,subagent_type:a,model:d},__b);');
+  result = replaceOnce(result, 'return{kind:"ok",items:r}}(r);if("error"===u.kind){if("single"===a.kind&&"item_target"===u.error.code){let e=z8(r);if("error"===e.kind)return J8(e.error.message)}return J8(u.error.message)}',
+    'return{kind:"ok",items:r}}(r,e.externalBridge);if("error"===u.kind){if("single"===a.kind&&"item_target"===u.error.code){let __d=z8(r,e.externalBridge);if("error"===__d.kind)return J8(__d.error.message)}return J8(u.error.message)}');
+  result = replaceOnce(result, 'function cle(e){let t=[];for(let n of e){let e=z8({...void 0===n.category?{}:{category:n.category},...void 0===n.subagent_type?{}:{subagent_type:n.subagent_type},...void 0===n.model?{}:{model:n.model}});"error"===e.kind&&t.push({node_id:n.id,code:e.error.code,message:e.error.message})}return t}',
+    'function cle(e,b){let t=[];for(let n of e){let r=z8({...void 0===n.category?{}:{category:n.category},...void 0===n.subagent_type?{}:{subagent_type:n.subagent_type},...void 0===n.model?{}:{model:n.model}},b);"error"===r.kind&&t.push({node_id:n.id,code:r.error.code,message:r.error.message})}return t}');
+  result = replaceOnce(result, 'function fle(e){return{key:e.key,name:e.name,nodes:e.nodes.map(e=>{let t={id:e.id,prompt:e.prompt,...void 0===e.label?{}:{label:e.label},...void 0===e.dependsOn?{}:{dependsOn:e.dependsOn},...void 0===e.task_summary?{}:{task_summary:e.task_summary},...void 0===e.description?{}:{description:e.description},...void 0===e.load_skills?{}:{load_skills:e.load_skills}};return void 0!==e.category?{...t,category:e.category}:{...t,subagent_type:e.subagent_type,...void 0===e.model?{}:{model:e.model}}})}}',
+    'function fle(e){return{key:e.key,name:e.name,nodes:e.nodes.map(e=>{let t={id:e.id,prompt:e.prompt,...void 0===e.label?{}:{label:e.label},...void 0===e.dependsOn?{}:{dependsOn:e.dependsOn},...void 0===e.task_summary?{}:{task_summary:e.task_summary},...void 0===e.description?{}:{description:e.description},...void 0===e.load_skills?{}:{load_skills:e.load_skills}};return void 0!==e.category?{...t,category:e.category,...void 0===e.model?{}:{model:e.model}}:{...t,subagent_type:e.subagent_type,...void 0===e.model?{}:{model:e.model}}})}}');
+  result = replaceOnce(result, 'let r=cle(n.nodes);if(r.length>0)return ple(r);',
+    'let r=cle(n.nodes,e.externalBridge);if(r.length>0)return ple(r);');
+  result = replaceOnce(result, 'let i=cle(r.nodes);if(i.length>0)return ple(i);',
+    'let i=cle(r.nodes,e.externalBridge);if(i.length>0)return ple(i);');
+  result = replaceOnce(result, 'function vre(e){return void 0!==e.category?{kind:"category",category:e.category}:{kind:"agent",agent:e.subagent_type.trim(),...void 0===e.model?{}:{model:e.model}}}',
+    'function vre(e){return void 0!==e.category?{kind:"category",category:e.category,...void 0===e.model?{}:{model:e.model}}:{kind:"agent",agent:e.subagent_type.trim(),...void 0===e.model?{}:{model:e.model}}}');
+  result = replaceOnce(result, 'function tie(e){return{nodeId:e.id,label:e.label??e.id,dependsOn:e.dependsOn??[],prompt:e.prompt,route:void 0!==e.category?{kind:"category",category:e.category}:{kind:"agent",agent:e.subagent_type,...void 0===e.model?{}:{model:e.model}},',
+    'function tie(e){return{nodeId:e.id,label:e.label??e.id,dependsOn:e.dependsOn??[],prompt:e.prompt,route:void 0!==e.category?{kind:"category",category:e.category,...void 0===e.model?{}:{model:e.model}}:{kind:"agent",agent:e.subagent_type,...void 0===e.model?{}:{model:e.model}},');
+  result = replaceOnce(result, '..."category"===r.route.kind?{category:r.route.category}:{subagent_type:r.route.agent,...void 0===r.route.model?{}:{model:r.route.model}},name:r.id,...void 0===i.description?{}:{description:i.description},run_in_background:!0};if("category"!==r.route.kind&&void 0!==e.nodeSpawnPolicy)',
+    '..."category"===r.route.kind?{category:r.route.category,...void 0===r.route.model?{}:{model:r.route.model}}:{subagent_type:r.route.agent,...void 0===r.route.model?{}:{model:r.route.model}},name:r.id,...void 0===i.description?{}:{description:i.description},run_in_background:!0};if("category"!==r.route.kind&&void 0!==e.nodeSpawnPolicy)');
+  result = replaceOnce(result, '..."category"===r.route.kind?{category:r.route.category}:{subagent_type:r.route.agent,...void 0===r.route.model?{}:{model:r.route.model}},name:r.id,...void 0===i.description?{}:{description:i.description},run_in_background:!0}}function nae(',
+    '..."category"===r.route.kind?{category:r.route.category,...void 0===r.route.model?{}:{model:r.route.model}}:{subagent_type:r.route.agent,...void 0===r.route.model?{}:{model:r.route.model}},name:r.id,...void 0===i.description?{}:{description:i.description},run_in_background:!0}}function nae(');
   return result;
 }
 

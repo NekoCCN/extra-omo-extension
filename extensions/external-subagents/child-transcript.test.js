@@ -383,3 +383,286 @@ pinned("a failed staged ACP DAG turn is not replayed or turned into native fallb
   expect(failure.error_message).toMatch(/^\[ACP_[A-Z_]+\]/);
   expect(await readFile(join(cwd, "peer-events"), "utf8")).toBe("prompt\n");
 }, 45_000);
+
+pinned("one-shot acp:<role>/<exact-model-id> with slashes works on Task and DAG (direct, bound role, bound category) and retries from DAG journal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-acp-oneshot-rpc-"));
+  const agent = join(root, ".omo", "agent");
+  const cwd = join(root, "project");
+  const webBucket = `project-${createHash("sha256").update(cwd).digest("hex").slice(0, 12)}`;
+  const state = join(agent, "projects", webBucket, "senpi-task");
+  const manifest = join(root, "manifest.json");
+  const extension = join(root, "qa.mjs");
+  const adapter = join(root, "adapter.mjs");
+  const noOverrideAdapter = join(root, "no-override.mjs");
+  const script = join(root, "peer.mjs");
+  let runtime;
+  onTestFinished(async () => {
+    if (runtime && runtime.exitCode === null) runtime.kill("SIGKILL");
+    await runtime?.exited;
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([mkdir(agent, { recursive: true }), mkdir(cwd)]);
+  const peerCode = String.raw`
+    import { appendFileSync, existsSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const send = (row) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...row }) + "\n");
+    const models = ["default/model", "google/gemini-2.5-pro", "org/team/claude:high", "mismatch/model"];
+    let selected = "default/model";
+    let reasoning = "high";
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      const reply = (result) => send({ id: msg.id, result });
+      switch (msg.method) {
+        case "initialize": return reply({ protocolVersion: 1 });
+        case "session/new": return reply({
+          sessionId: "s1",
+          configOptions: [
+            { id: "model", category: "model", type: "select", currentValue: selected, options: models.map((value) => ({ value })) },
+            { id: "thought_level", category: "thought_level", type: "select", currentValue: reasoning, options: [{ value: "high" }, { value: "low" }] },
+          ],
+        });
+        case "session/set_config_option":
+          if (msg.params.configId === "model") {
+            selected = msg.params.value === "mismatch/model" ? "default/model" : msg.params.value;
+          } else if (msg.params.configId === "thought_level") {
+            reasoning = msg.params.value;
+            appendFileSync("peer-reasoning", reasoning + "\n");
+          }
+          return reply({
+            configOptions: [
+              { id: "model", category: "model", type: "select", currentValue: selected, options: models.map((value) => ({ value })) },
+              { id: "thought_level", category: "thought_level", type: "select", currentValue: reasoning, options: [{ value: "high" }, { value: "low" }] },
+            ],
+          });
+        case "session/prompt": {
+          const prompt = msg.params.prompt[0].text;
+          appendFileSync("peer-prompts", selected + "\n");
+          if (prompt.includes("fail-once") && !existsSync("retried-once")) {
+            appendFileSync("retried-once", "1");
+            return send({ id: msg.id, error: { code: -32603, message: "transient peer error" } });
+          }
+          send({ method: "session/update", params: { sessionId: "s1", update: {
+            sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + selected },
+          } } });
+          return reply({ stopReason: "end_turn" });
+        }
+      }
+    });
+  `;
+  const json = (path, value) => writeFile(path, JSON.stringify(value));
+  await Promise.all([
+    json(manifest, {
+      version: 1,
+      roles: { "external-acp": adapter, "external-plain": noOverrideAdapter },
+      managedModels: { "external-acp": "default/model" },
+      roleBindings: { "delivery-worker": { backend: "external-acp", model: "default/model", reasoning: "high" } },
+      categoryBindings: { "deep-low": { backend: "external-acp", model: "default/model", reasoning: "high" } },
+    }),
+    json(join(root, ".omo/omo.json"), {
+      agents: {
+        "external-acp": { description: "ACP fixture" },
+        "external-plain": { description: "No override fixture" },
+        "delivery-worker": { description: "Bound custom role" },
+      },
+      categories: { "deep-low": { prompt_append: "category-append" } },
+    }),
+    json(join(agent, "settings.json"), { defaultProvider: "fixture", defaultModel: "local-test" }),
+    json(join(agent, "models.json"), { providers: { fixture: {
+      baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", apiKey: "unused-local-fixture",
+      models: [{ id: "local-test", name: "Local fixture", contextWindow: 131072, maxTokens: 2048 }],
+    } } }),
+    writeFile(script, peerCode),
+    writeFile(adapter, `
+      import { defineAcpAdapter } from ${JSON.stringify(new URL("./acp/adapter.js", import.meta.url).href)};
+      export const { adapterVersion, supportsModelOverride, supportsReasoningOverride, open } = defineAcpAdapter({
+        command: ${JSON.stringify(process.execPath)}, args: [${JSON.stringify(script)}],
+        backend: "agy", allowModelOverride: true, allowReasoningOverride: true,
+        requestTimeoutMs: 2_000, turnTimeoutMs: 8_000, shutdownTimeoutMs: 200,
+      });
+    `),
+    writeFile(noOverrideAdapter, `
+      import { defineAcpAdapter } from ${JSON.stringify(new URL("./acp/adapter.js", import.meta.url).href)};
+      export const { adapterVersion, open } = defineAcpAdapter({
+        command: ${JSON.stringify(process.execPath)}, args: [${JSON.stringify(script)}],
+        backend: "agy", allowModelOverride: false,
+        requestTimeoutMs: 2_000, turnTimeoutMs: 8_000, shutdownTimeoutMs: 200,
+      });
+    `),
+    writeFile(extension, `
+      export default pi => pi.registerCommand("acp-model-test", {
+        description: "Exercise Task and Workflow tools",
+        handler: async (args, ctx) => {
+          const { name, input } = JSON.parse(args);
+          const result = await pi.executeTool(name, input, { activateInactiveTool: true });
+          ctx.ui.notify("ACP_MODEL_TEST " + JSON.stringify(result), "info");
+        },
+      });
+    `),
+  ]);
+  runtime = Bun.spawn([process.execPath, join(overlay, "bin/omo.js"), "--mode", "rpc", "--no-session",
+    "--no-approve", "--extension", extension], {
+    cwd,
+    env: {
+      HOME: root, USERPROFILE: root, PATH: process.env.PATH, TMPDIR: root, TMP: root, TEMP: root,
+      APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "local"), OMO_CODING_AGENT_DIR: agent,
+      XDG_CACHE_HOME: join(root, "cache"), XDG_CONFIG_HOME: join(root, "config"), XDG_DATA_HOME: join(root, "data"),
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec } : {}),
+      OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest, DO_NOT_TRACK: "1",
+    },
+    stdin: "pipe", stdout: "pipe", stderr: "pipe",
+  });
+  const stderr = new Response(runtime.stderr).text();
+  const stream = createInterface({ input: Readable.fromWeb(runtime.stdout) });
+  const lines = stream[Symbol.asyncIterator]();
+  runtime.stdin.write(`${JSON.stringify({ type: "get_state", id: "ready" })}\n`);
+  runtime.stdin.flush();
+  for (;;) {
+    const { value: line, done } = await lines.next();
+    if (done) throw new Error(`OMO RPC exited before readiness: ${await stderr}`);
+    if (!line.startsWith("{")) continue;
+    const row = JSON.parse(line);
+    if (row.type === "response" && row.id === "ready") break;
+  }
+  let requestId = 0;
+  async function call(name, input) {
+    const id = String(++requestId);
+    runtime.stdin.write(`${JSON.stringify({ type: "prompt", id, message: `/acp-model-test ${JSON.stringify({ name, input })}` })}\n`);
+    runtime.stdin.flush();
+    let result;
+    for (;;) {
+      const { value: line, done } = await lines.next();
+      if (done) break;
+      if (!line.startsWith("{")) continue;
+      const row = JSON.parse(line);
+      if (typeof row.message === "string" && row.message.startsWith("ACP_MODEL_TEST ")) {
+        result = JSON.parse(row.message.slice(15));
+      }
+      if (row.type === "response" && row.id === id) {
+        expect(row.success).toBe(true);
+        return result;
+      }
+    }
+    throw new Error(`OMO RPC exited during ${name}: ${await stderr}`);
+  }
+
+  // 1. Direct Task with exact model ID containing slashes.
+  const direct = await call("task", {
+    subagent_type: "external-acp", model: "acp:external-acp/google/gemini-2.5-pro",
+    execution_mode: "in-process", prompt: "TASK: direct check",
+  });
+  expect(direct.details).toMatchObject({
+    status: "completed",
+    effective_model: { provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro", source: "explicit" },
+  });
+  expect(direct.details.resolved_model).toBeUndefined();
+  expect(direct.content[0].text).toContain("ok:google/gemini-2.5-pro");
+
+  // 2. Bound role (delivery-worker) and bound category (deep-low) on Task with one-shot ACP model.
+  const boundRole = await call("task", {
+    subagent_type: "delivery-worker", model: "acp:external-acp/org/team/claude:high",
+    execution_mode: "in-process", prompt: "TASK: bound role check",
+  });
+  expect(boundRole.details).toMatchObject({
+    status: "completed",
+    effective_model: { provider: "agy", model_id: "org/team/claude:high", display: "agy/org/team/claude:high" },
+  });
+  const boundCat = await call("task", {
+    category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro",
+    execution_mode: "in-process", prompt: "TASK: bound category check",
+  });
+  expect(boundCat.details).toMatchObject({
+    status: "completed",
+    effective_model: { provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro" },
+  });
+  // Saved Thinking ("high") for "default/model" must NOT have been applied to the different one-shot models.
+  expect(existsSync(join(cwd, "peer-reasoning"))).toBe(false);
+
+  // 3. Default external role without model still uses managedModels ("default/model").
+  const defaultTask = await call("task", {
+    subagent_type: "external-acp", execution_mode: "in-process", prompt: "TASK: default check",
+  });
+  expect(defaultTask.details).toMatchObject({
+    status: "completed",
+    effective_model: { provider: "agy", model_id: "default/model", display: "agy/default/model" },
+  });
+
+  // 4. Native / unbound guards unchanged.
+  expect(JSON.stringify(await call("task", { category: "quick", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "x" }))).toContain("Provide EITHER category OR model, never both");
+  expect(JSON.stringify(await call("task", { subagent_type: "librarian", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "x" }))).toContain("agent_with_model");
+  expect(JSON.stringify(await call("task", { category: "deep-low", model: "fixture/local-test", prompt: "x" }))).toContain("Provide EITHER category OR model, never both");
+  // Batch task item with bound category + acp: model also works.
+  const batch = await call("task", {
+    tasks: [{ category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "TASK: batch category check" }],
+    execution_mode: "in-process",
+  });
+  expect(batch.details).toMatchObject({
+    status: "completed",
+    effective_model: { provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro" },
+  });
+
+  // 5. Unsupported / unadvertised / mismatch errors fail BEFORE session/prompt with no retries or fallback.
+  const beforeErrorPrompts = (await readFile(join(cwd, "peer-prompts"), "utf8")).trim().split("\n").length;
+  const unsupported = await call("task", {
+    subagent_type: "external-plain", model: "acp:external-plain/google/gemini-2.5-pro",
+    execution_mode: "in-process", prompt: "TASK: unsupported",
+  });
+  expect(unsupported.details.status).toBe("error");
+  expect(unsupported.content[0].text).toContain("[ACP_OPTION_REJECTED]");
+  const unadvertised = await call("task", {
+    subagent_type: "external-acp", model: "acp:external-acp/expired/model",
+    execution_mode: "in-process", prompt: "TASK: unadvertised",
+  });
+  expect(unadvertised.details.status).toBe("error");
+  expect(unadvertised.content[0].text).toContain("[ACP_OPTION_REJECTED]");
+  const mismatch = await call("task", {
+    subagent_type: "external-acp", model: "acp:external-acp/mismatch/model",
+    execution_mode: "in-process", prompt: "TASK: mismatch",
+  });
+  expect(mismatch.details.status).toBe("error");
+  expect(mismatch.content[0].text).toContain("[ACP_MODEL_MISMATCH]");
+  expect((await readFile(join(cwd, "peer-prompts"), "utf8")).trim().split("\n")).toHaveLength(beforeErrorPrompts);
+
+  // 6. DAG (workflow) with direct external role, bound role, bound category (retried from journal!), and pre-prompt failure.
+  const dagStart = await call("workflow", {
+    action: "start",
+    definition: {
+      key: "acp-oneshot-dag",
+      name: "ACP One-Shot DAG",
+      nodes: [
+        { id: "direct", subagent_type: "external-acp", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "TASK: dag direct\nSTOP WHEN done." },
+        { id: "bound-role", subagent_type: "delivery-worker", model: "acp:external-acp/org/team/claude:high", dependsOn: ["direct"], prompt: "TASK: dag role\nSTOP WHEN done." },
+        { id: "bound-cat", category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro", dependsOn: ["bound-role"], prompt: "TASK: fail-once dag cat\nSTOP WHEN done." },
+      ],
+    },
+  });
+  expect(dagStart.details.kind).toBe("started");
+  const runId = dagStart.details.run_id;
+  const firstWait = await call("workflow", { action: "wait", run_id: runId, detach: false });
+  expect(firstWait.details.result.snapshot.status).toBe("failed");
+  const nodes1 = Object.fromEntries(firstWait.details.result.snapshot.nodes.map((n) => [n.id, n]));
+  expect(nodes1.direct.effective_model).toMatchObject({ provider: "agy", model_id: "google/gemini-2.5-pro" });
+  expect(nodes1["bound-role"].effective_model).toMatchObject({ provider: "agy", model_id: "org/team/claude:high" });
+  expect(nodes1["bound-cat"].state).toBe("failed");
+
+  // Retry failed bound-cat node from journal: must preserve category + acp:<role>/<exact-model-id> and succeed.
+  const retry = await call("workflow", { action: "retry", run_id: runId, node_id: "bound-cat" });
+  expect(retry.details.kind).toBe("retried");
+  const secondWait = await call("workflow", { action: "wait", run_id: runId, detach: false });
+  expect(secondWait.details.result.snapshot.status).toBe("completed");
+  const nodes2 = Object.fromEntries(secondWait.details.result.snapshot.nodes.map((n) => [n.id, n]));
+  expect(nodes2["bound-cat"].effective_model).toMatchObject({ provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro" });
+
+  // DAG pre-prompt mismatch failure sends zero prompts.
+  const countBeforeDagFail = (await readFile(join(cwd, "peer-prompts"), "utf8")).trim().split("\n").length;
+  const dagFailStart = await call("workflow", {
+    action: "start",
+    definition: {
+      key: "acp-oneshot-dag-fail",
+      name: "ACP One-Shot DAG Fail",
+      nodes: [{ id: "bad", category: "deep-low", model: "acp:external-acp/mismatch/model", prompt: "TASK: should not run\nSTOP WHEN failed." }],
+    },
+  });
+  const dagFailWait = await call("workflow", { action: "wait", run_id: dagFailStart.details.run_id, detach: false });
+  expect(dagFailWait.details.result.snapshot.status).toBe("failed");
+  expect((await readFile(join(cwd, "peer-prompts"), "utf8")).trim().split("\n")).toHaveLength(countBeforeDagFail);
+}, 90_000);

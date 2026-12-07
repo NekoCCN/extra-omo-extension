@@ -536,7 +536,7 @@ A peer can persist an `allow_always` grant beyond this prompt or even beyond an 
 
 Native `task_output` separately reports an unconfirmed prompt cancellation, an unconfirmed attempted session close, or unconfirmed local reaping. A failed close does not erase an earlier cancellation acknowledgement or replace a primary error. Local process exit is not a remote close receipt; neither result implies rollback. Never label cancellation as pause.
 
-**No provider-client impersonation.** The wrapper identifies itself as `omo-external-subagents`, negotiates only the configured wire version, selects only options advertised in the current session reply (re-read after each accepted change; grouped selects and booleans validated, not just flat selects), and delivers role instructions only through an advertised channel (standard `systemPrompt` or, for the matching backend, its documented vendor append extension). It does not mimic an editor client, does not promise any particular provider model, and does not present adapter-selected names, tier metadata, or SDK stats as the effective model, usage, or cost. `effectiveModel()` stays `undefined`; run stats stay `unavailable` until a real metered path exists.
+**No provider-client impersonation.** The wrapper identifies itself as `omo-external-subagents`, negotiates only the configured wire version, selects only options advertised in the current session reply (re-read after each accepted change; grouped selects and booleans validated, not just flat selects), and delivers role instructions only through an advertised channel (standard `systemPrompt` or, for the matching backend, its documented vendor append extension). It does not mimic an editor client, does not promise any particular provider model, and does not present unconfirmed names, tier metadata, or SDK stats as usage or cost. `effectiveModel()` surfaces only a positively confirmed wire `currentValue` (populating `effective_model`, leaving `resolved_model` unset) and otherwise stays `undefined`; token and cost stats stay `unavailable` until a real metered path exists.
 
 ## 7. Opt-in commands (correct invocations)
 
@@ -573,7 +573,7 @@ The historical handshake, live smoke, and RPC probes cited as evidence below wer
 | Workpool workers | Refused pre-admission (`policy_denied`). Team assembly is out of scope. |
 | Tool-scope / permission enforcement | Refused at planning before adapter load. Instruction text is not an allowlist, denylist, sandbox, or approval gate. |
 | Live input without a proven path | Refused with `not_continuable` before native queue admission, so refused input is never queued and the adapter observes nothing. Applies to v1 without `send`, terminal residents without `followUp`, and queued tasks with no live handle. |
-| Model, usage, cost accounting | `effectiveModel()` is `undefined`; token and cost status are `unavailable`. Do not synthesize transcripts, tool events, or provider metrics from progress events. |
+| Model, usage, cost accounting | `effectiveModel()` reports only a positively confirmed wire `currentValue` (populating `effective_model`, leaving `resolved_model` unset) and is `undefined` otherwise; token and cost status stay `unavailable`. Do not synthesize transcripts, tool events, or provider metrics from progress events. |
 | Outcome completeness | Final-looking text is not completion. Only the version-correct terminal observation plus nonempty text completes `waitForOutcome`. Transport failure, insertion receipts, acks, `close` results, and cancelled status never count as success. |
 
 ## 9. Version gate and platforms actually probed
@@ -592,9 +592,9 @@ The historical handshake, live smoke, and RPC probes cited as evidence below wer
 - **Deterministic fixtures.** `acp/adapter.test.js`, `acp/stdio.test.js`, and `acp/adapter.integration.test.js` run a local scripted peer in the same process harness plus the OMO bridge lifecycle. They prove the per-version state machine, output limits, option validation, permission denial, cancel acknowledgement handling (including `ACP_CANCEL_UNCONFIRMED`), follow-up routing, and cleanup of the owned process. They prove nothing about any vendor binary.
 - **Missing live authentication.** No backend has a credentialed end-to-end turn in this repo: actual model and level used versus advertised, real prompt events and terminal `stopReason` completeness, tool calls with allow/deny (including nested calls), cancel of real work with process cleanup, ordered live input with effect identity, post-completion follow-up, cross-process reload with nonempty history and settings, transport and process-failure recovery, owner/epoch/lease fencing, parent hold/input cutoffs, and native policy enforcement at every tool boundary. Each needs a separately authorized, cost-bounded fixture with deterministic gates. Do not replay persisted prompts or consume ambient credentials to reach it.
 
-## 11. Health checks in `/acp-model`
+## 11. Health checks and discovery in `/acp-model`
 
-The health action does not register a model or a model-visible tool, change configuration, or bypass permissions. AGY jobs keep the access permitted by the operator's selected AGY configuration.
+`/acp-model` does not register ACP models in OmO's `/model` list, change configuration during discovery/health checks, or bypass permissions. Alongside `/acp-model`, the extension registers the read-only `acp_models` discovery tool (`runs: "brain"`) so the dispatching agent can inspect exact `acp:<external-role>/<exact-model-id>` dispatch references for Task/DAG without sending a model prompt. AGY jobs keep the access permitted by the operator's selected AGY configuration.
 
 ### 11a. Load the extension
 
@@ -632,9 +632,9 @@ export const { adapterVersion, open } = defineAcpAdapter({
 
 Health never launches an adapter without `probe`. A legacy module without a `probe` function is reported as `unsupported`, not opened, and no child process is spawned for it.
 
-### 11c. TUI: picker, preflight, and verification
+### 11c. TUI: picker, searchable model list, preflight, and verification
 
-Open `/acp-model`, select a backend, then choose health preflight, advertised models, or verification. Opening or cancelling the backend picker starts no adapter. Preflight never sends a model prompt, even after a verified run; verification asks for confirmation.
+Open `/acp-model` to see the searchable first screen (`ACP 模型与后端`): select `模型列表` to search advertised models across all enabled backends (showing exact `acp:<external-role>/<exact-model-id>` refs, distinguishing selectable vs read-only advertised models and empty/unavailable backends, and skipping disabled backends without probing), or select a backend for per-role health preflight, advertised models, defaults, enable/disable, or verification. Opening or cancelling the picker starts no adapter. Discovery and preflight never send a model prompt and never write the manifest or `/model`; verification asks for confirmation.
 
 ### 11d. RPC: request and result
 
@@ -646,7 +646,7 @@ Open `/acp-model`, select a backend, then choose health preflight, advertised mo
 
 Use `get_commands` to discover `acp-model` and send `--json` requests one at a time. Read the `OMO_EXT_V1 ` notification and the matching RPC response as described in the [interface reference](../../docs/interfaces.md#native-rpc). The notification's own ID is not the prompt ID.
 
-- `health` requires a role and returns its observation in `result.health`. `models` without a role probes enabled backends without sending prompts; with a role it inspects only that backend.
+- `health` requires a role and returns its observation in `result.health`. `models` without a role probes enabled backends without sending prompts and returns each model with `{ id, label, ref, selectable, reason? }`; with a role it inspects only that backend (including disabled roles with `reason: "backend_disabled"`). See [the `/acp-model` and `acp_models` reference](../../docs/interfaces.md#acp-model) for full schemas and bounded tool limits.
 - The check adds no conversation messages and emits no host `agent_start`, `turn_start`, or `message_start` event.
 - Reports project only the documented fields, not raw peer errors, credentials, or prompt content. Model IDs and labels come from the peer; the command strips control characters, redacts recognized absolute paths and URLs, and caps each text field at 160 characters. This filtering is not a general secret scrubber. `errorCode` is a safe integer, `ACP_CANCELLED`, `ACP_TURN_TIMEOUT`, `ACP_CANCEL_UNCONFIRMED`, or `null`.
 
@@ -734,11 +734,11 @@ Shape: `[CODE] backend=<generic|agy|codex|claude|qoder|codebuddy> stage=<initial
 | `ACP_PROTOCOL_ERROR` | Malformed or invalid protocol data. | `null` |
 | `ACP_ATTRIBUTION_UNSUPPORTED` | The wrapper cannot safely assign v2 output or terminal state to the task's foreground turn. This can occur with conforming peers. | `null` |
 | `ACP_RPC_ERROR` | Any other peer request error; the peer text is dropped. | the numeric peer code |
-| `ACP_OPTION_REJECTED` | Option ID or value not advertised by this session; the configured value is not echoed. | `null` |
+| `ACP_OPTION_REJECTED` | Option ID or value not advertised by this session, or a one-shot `acp:...` dispatch targets an adapter without `supportsModelOverride: true` / verified wire model selection; fails before `session/prompt` and the configured value is not echoed. | `null` |
 | `ACP_SETUP_FAILED` | Role instructions have no advertised delivery channel. | `null` |
 | `ACP_TURN_FAILED` | Non-success terminal `stopReason` (only `end_turn` completes). | `null` |
 | `ACP_EMPTY_OUTPUT` / `ACP_INVALID_OUTPUT` | Blank assistant text, or a session response that fails validation. | `null` |
-| `ACP_MODEL_MISMATCH` | Backend selected a different model than configured; the run is refused, neither value echoed. | `null`, health `stage: options`, `status: unavailable` |
+| `ACP_MODEL_MISMATCH` | Backend selected a different model than configured (or did not confirm a one-shot `acp:...` selection); fails before `session/prompt`, neither value echoed. | `null`, health `stage: options`, `status: unavailable` |
 | `ACP_STEERING_FAILED` | Live input was not injected into the active turn. | `null` |
 | `ACP_INVALID_STATE` | Session not in a state that allows the operation. | `null` |
 | `ACP_CLEANUP_FAILED` | Cleanup-only failure (for example reaping failed with no root error). When a root error exists it keeps its code and only gains an uncertainty note. | `null` |

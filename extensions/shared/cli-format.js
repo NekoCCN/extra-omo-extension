@@ -10,6 +10,7 @@ const line = (...parts) => `  ${parts.map(value).join("  ·  ")}`;
 
 const titles = {
   mode: "Session mode",
+  prompts: "Prompts",
   "auto-compact": "Auto-compact",
   "subagent-model": "Subagent models",
   "acp-model": "ACP models",
@@ -40,6 +41,13 @@ function health(item) {
   ];
 }
 
+function acpModelEntry(model) {
+  const ref = model.ref !== undefined ? (model.ref ?? `${model.id ?? "invalid"} [non-portable]`) : model.id;
+  if (model.selectable === true) return `${ref} [selectable]`;
+  if (model.selectable === false) return `${ref} [read-only${model.reason ? `: ${model.reason}` : ""}]`;
+  return ref;
+}
+
 function acpModels(result) {
   if (result.agents) {
     if (!result.agents.length) return [line("No external ACP roles configured.")];
@@ -65,8 +73,11 @@ function acpModels(result) {
     return result.roles.flatMap((entry, index) => [
       ...(index ? [""] : []),
       line(entry.role, entry.status, entry.selected ?? "unselected", `${entry.models.length} advertised`),
+      ...(Object.hasOwn(entry, "supportsModelOverride")
+        ? [field("Override", entry.supportsModelOverride ? "supported" : "read-only")]
+        : []),
       ...(entry.status !== "ready" ? [field("Auth", entry.auth), ...(entry.errorCode || entry.error ? [field("Error", entry.errorCode ?? entry.error)] : [])] : []),
-      ...(entry.models.length ? [field("Models", entry.models.map(({ id }) => id).join(", "))] : []),
+      field("Models", entry.models.length ? entry.models.map(acpModelEntry).join(", ") : "none"),
     ]);
   }
   if (result.health) {
@@ -81,10 +92,13 @@ function acpModels(result) {
       field("Role", result.role),
       ...(Object.hasOwn(result, "enabled") ? [field("Enabled", result.enabled)] : []),
       ...(Object.hasOwn(result, "managed") ? [field("Managed", result.managed)] : []),
+      ...(Object.hasOwn(result, "supportsModelOverride")
+        ? [field("Override", result.supportsModelOverride ? "supported" : "read-only")]
+        : []),
       field("Status", result.status),
       field("Configured", result.configured),
       field("Selected", result.selected),
-      field("Models", result.models.length ? result.models.map(({ id }) => id).join(", ") : "none"),
+      field("Models", result.models.length ? result.models.map(acpModelEntry).join(", ") : "none"),
       ...(result.reasoning?.length ? [field("Reasoning", result.reasoning.map(({ id }) => id).join(", "))] : []),
     ];
   }
@@ -160,6 +174,39 @@ function subagents(result) {
         field("Status", result.status), ...(result.description ? [field("Description", result.description)] : [])])];
 }
 
+function cleanMultiline(input) {
+  return stripVTControlCharacters(String(input))
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, " ");
+}
+
+function prompts(result) {
+  if (result.prompts) {
+    if (!result.prompts.length) return [line("No saved prompts.")];
+    return result.prompts.map((entry) => line(entry.name, entry.enabled ? "enabled" : "disabled", entry.mode));
+  }
+  if (result.removed !== undefined) {
+    return [field("Removed", result.removed)];
+  }
+  if (result.prompt) {
+    const { name, enabled, mode, text } = result.prompt;
+    const rows = [
+      field("Prompt", name),
+      field("Enabled", enabled),
+      field("Schedule", mode),
+    ];
+    if (text !== undefined) {
+      const normalized = String(text).replace(/\r\n|\r/gu, "\n");
+      if (normalized.includes("\n")) {
+        rows.push("  Text", ...normalized.split("\n").map((entry) => `    ${cleanMultiline(entry)}`));
+      } else {
+        rows.push(field("Text", text));
+      }
+    }
+    return rows;
+  }
+  return [line("Command completed.")];
+}
+
 export function formatReceipt(receipt) {
   const { command, result } = receipt;
   if (!receipt.ok) return `Error [${clean(receipt.error.code)}]: ${clean(receipt.error.message)}`;
@@ -167,7 +214,12 @@ export function formatReceipt(receipt) {
   switch (command) {
     case "mode":
       rows = [field("Current", result.mode), ...(result.changed ? [field("Previous", result.previous)] : [])];
+      if (result.restartRequired) {
+        rows.push(field("Requested", result.requestedMode), line("Restart required · current session unchanged"));
+        if (result.sessionFile) rows.push(field("Session file", result.sessionFile));
+      }
       break;
+    case "prompts": rows = prompts(result); break;
     case "auto-compact": rows = compaction(result); break;
     case "subagent-model": rows = subagents(result); break;
     case "acp-model": rows = acpModels(result); break;

@@ -1336,3 +1336,216 @@ test("disabled backends stay mapped and fail closed across direct, bound-role, b
   expect(await handle.waitForOutcome()).toEqual({ status: "completed", finalResponse: "other:ok" });
   await handle.dispose();
 });
+
+test("one-shot acp:<backend>/<exact-model-id> dispatch supports slashes on direct, bound role, and bound category while preserving guards", async () => {
+  const peerScript = String.raw`
+    import { appendFileSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const send = (row) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...row }) + "\n");
+    const advertised = ["default-model", "google/gemini-2.5-pro", "org/team/model:high"];
+    let selected = "default-model";
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      if (msg.method === "initialize") return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { systemPrompt: true } } } });
+      if (msg.method === "session/new") {
+        return send({ id: msg.id, result: { sessionId: "s1", configOptions: [{
+          id: "model", category: "model", type: "select", currentValue: selected,
+          options: advertised.map((value) => ({ value })),
+        }] } });
+      }
+      if (msg.method === "session/set_config_option") {
+        if (msg.params.value === "mismatch/model") selected = "default-model";
+        else selected = msg.params.value;
+        return send({ id: msg.id, result: { configOptions: [{
+          id: "model", category: "model", type: "select", currentValue: selected,
+          options: advertised.map((value) => ({ value })),
+        }] } });
+      }
+      if (msg.method === "session/prompt") {
+        appendFileSync(process.env.PEER_LOG, "prompt:" + selected + "\n");
+        send({ method: "session/update", params: { sessionId: "s1", update: {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ran:" + selected },
+        } } });
+        return send({ id: msg.id, result: { stopReason: "end_turn" } });
+      }
+    });
+  `;
+  const { root, bridge } = await fixture({
+    extraRoles: { "external-other": join(tmpdir(), "unused-other.mjs") },
+    managedModels: { "external-test": "default-model" },
+    roleBindings: { "delivery-worker": { backend: "external-test", model: "default-model", reasoning: "high" } },
+    categoryBindings: { "deep-low": { backend: "external-test", model: "default-model", reasoning: "high" } },
+    agents: { "delivery-worker": { prompt: "native policy" } },
+    configAgents: { "delivery-worker": {} },
+    bridge: {
+      categoryInfo: (name) => (name === "deep-low"
+        ? { known: true, disabled: false, category: name, promptAppend: "stock append" }
+        : { known: false, category: name }),
+    },
+  });
+  const peerLog = join(root, "peer-prompts.log");
+  const peerPath = join(root, "acp-peer.mjs");
+  await writeFile(peerPath, peerScript);
+  await writeFile(join(root, "adapter.mjs"), `
+    import { defineAcpAdapter } from ${JSON.stringify(new URL("./acp/adapter.js", import.meta.url).href)};
+    export const { adapterVersion, supportsModelOverride, supportsReasoningOverride, open } = defineAcpAdapter({
+      command: ${JSON.stringify(process.execPath)},
+      args: [${JSON.stringify(peerPath)}],
+      backend: "agy",
+      allowModelOverride: true,
+      env: { PEER_LOG: ${JSON.stringify(peerLog)} },
+      requestTimeoutMs: 2_000, turnTimeoutMs: 5_000, shutdownTimeoutMs: 200,
+    });
+  `);
+
+  const plan = bridge.planner(stock);
+  // Planner encodes exact opaque model with slash in reserved sentinel without touching resolved_model.
+  const directPlan = plan({ subagent_type: "external-test", model: "acp:external-test/google/gemini-2.5-pro" });
+  expect(directPlan.kind).toBe("resolved");
+  expect(directPlan.plan.model).toBe("external-task/external-test/google%2Fgemini-2.5-pro");
+  expect(directPlan.plan).not.toHaveProperty("resolved_model");
+
+  const boundRolePlan = plan({ subagent_type: "delivery-worker", model: "acp:external-test/org/team/model:high" });
+  expect(boundRolePlan.kind).toBe("resolved");
+  expect(boundRolePlan.plan.model).toBe("external-task/external-test/org%2Fteam%2Fmodel%3Ahigh");
+
+  const boundCategoryPlan = plan({ category: "deep-low", model: "acp:external-test/google/gemini-2.5-pro" });
+  expect(boundCategoryPlan).toEqual({
+    kind: "resolved",
+    plan: {
+      model: "external-task/external-test/google%2Fgemini-2.5-pro",
+      category: "deep-low",
+      agentExecutionMode: "in-process",
+      promptAppend: "stock append",
+    },
+  });
+
+  // Guards reject caller-supplied internal sentinels, malformed refs, cross-backend refs, unqualified overrides, and unbound ACP refs.
+  for (const invalid of [
+    { subagent_type: "external-test", model: "external-task/external-test/google%2Fgemini-2.5-pro" },
+    { subagent_type: "external-test", model: "acp:external-other/google/gemini-2.5-pro" },
+    { subagent_type: "delivery-worker", model: "acp:external-other/google/gemini-2.5-pro" },
+    { category: "deep-low", model: "acp:external-other/google/gemini-2.5-pro" },
+    { subagent_type: "external-test", model: "acp:external-test" },
+    { subagent_type: "external-test", model: "acp:external-test/" },
+    { subagent_type: "external-test", model: "acp:/google/gemini-2.5-pro" },
+    { subagent_type: "external-test", model: "acp:not-external/model" },
+    { subagent_type: "external-test", model: "acp:external-test/bad model" },
+    { subagent_type: "external-test", model: "acp:external-test/\ud800" },
+    { subagent_type: "external-test", model: " acp:external-test/google/gemini-2.5-pro" },
+    { subagent_type: "external-test", model: `acp:external-test/${"x".repeat(161)}` },
+    { subagent_type: "external-test", model: "google/gemini-2.5-pro" },
+    { subagent_type: "delivery-worker", model: "google/gemini-2.5-pro" },
+    { category: "deep-low", model: "google/gemini-2.5-pro" },
+    { subagent_type: "ordinary", model: "acp:external-test/google/gemini-2.5-pro" },
+    { category: "ordinary", model: "acp:external-test/google/gemini-2.5-pro" },
+  ]) {
+    expect(plan(invalid).kind).toBe("error");
+  }
+  expect(plan({ subagent_type: "ordinary", model: "provider/ordinary" })).toEqual(stock());
+
+  // Runner validates sentinel roundtrip and rejects malformed or mismatched sentinels.
+  const runner = bridge.factories.inProcess({});
+  for (const badSpec of [
+    { ...spec, model: "external-task/external-test/" },
+    { ...spec, model: "external-task/external-test/google/gemini-2.5-pro" },
+    { ...spec, model: "external-task/external-test/bad%ZZ" },
+    { ...spec, model: "external-task/external-test/bad%20model" },
+    { ...spec, model: "external-task/external-other/google%2Fgemini-2.5-pro" },
+  ]) {
+    await expect(runner.start(badSpec)).rejects.toThrow();
+    await expect(runner.resume(badSpec, {})).rejects.toThrow();
+  }
+
+  // Successful end-to-end wire dispatch on direct, bound role, and bound category.
+  for (const runSpec of [
+    { ...spec, cwd: root, model: directPlan.plan.model },
+    { ...boundSpec, cwd: root, model: boundRolePlan.plan.model },
+    { ...categorySpec, cwd: root, model: boundCategoryPlan.plan.model },
+  ]) {
+    const staged = await runner.startStaged(runSpec);
+    const events = [];
+    staged.child.subscribe((event) => events.push(event));
+    const outcome = await staged.begin().outcome;
+    const expectedModel = runSpec.model.includes("org") ? "org/team/model:high" : "google/gemini-2.5-pro";
+    expect(outcome).toEqual({ status: "completed", finalResponse: `ran:${expectedModel}` });
+    expect(staged.child.effectiveModel()).toEqual({ provider: "agy", id: expectedModel });
+    expect(events.filter((e) => e.type === "external_subagent_model_confirmed"))
+      .toEqual([{ type: "external_subagent_model_confirmed", message: { provider: "agy", model: expectedModel } }]);
+    await staged.child.dispose();
+  }
+  expect((await readFile(peerLog, "utf8")).trim().split("\n")).toEqual([
+    "prompt:google/gemini-2.5-pro",
+    "prompt:org/team/model:high",
+    "prompt:google/gemini-2.5-pro",
+  ]);
+});
+
+test("one-shot override drops saved Thinking from another model and refuses non-ACP/unadvertised/mismatch before prompt", async () => {
+  const seenContexts = [];
+  globalThis[Symbol.for("omo-acp-thinking-drop")] = seenContexts;
+  const { root, bridge } = await fixture({
+    roleBindings: { "delivery-worker": { backend: "external-test", model: "saved-model", reasoning: "high" } },
+    categoryBindings: { "deep-low": { backend: "external-test", model: "saved-model", reasoning: "high" } },
+    agents: { "delivery-worker": { prompt: "native policy" } },
+    configAgents: { "delivery-worker": {} },
+    bridge: {
+      categoryInfo: (name) => ({ known: name === "deep-low", disabled: false, category: name }),
+    },
+  });
+  try {
+    await writeFile(join(root, "adapter.mjs"), `
+      export const adapterVersion = 2;
+      export const supportsModelOverride = true;
+      export const supportsReasoningOverride = true;
+      export async function open(context) {
+        globalThis[Symbol.for("omo-acp-thinking-drop")].push(context);
+        return {
+          effectiveModel: () => ({ provider: "agy", id: context.modelOverride }),
+          run: async () => [context.modelOverride, context.reasoningOverride ?? "none"].join(":"),
+        };
+      }
+    `);
+    const runner = bridge.factories.inProcess({});
+    // Different one-shot model must NOT carry saved Thinking ("high") for "saved-model".
+    const diffHandle = await runner.start({ ...boundSpec, model: "external-task/external-test/other%2Fmodel" });
+    expect(await diffHandle.waitForOutcome()).toEqual({ status: "completed", finalResponse: "other/model:none" });
+    await diffHandle.dispose();
+    const diffCatHandle = await runner.start({ ...categorySpec, model: "external-task/external-test/other%2Fmodel" });
+    expect(await diffCatHandle.waitForOutcome()).toEqual({ status: "completed", finalResponse: "other/model:none" });
+    await diffCatHandle.dispose();
+    // Same model or default still carries saved Thinking ("high").
+    const sameHandle = await runner.start({ ...boundSpec, model: "external-task/external-test/saved-model" });
+    expect(await sameHandle.waitForOutcome()).toEqual({ status: "completed", finalResponse: "saved-model:high" });
+    await sameHandle.dispose();
+    expect(seenContexts.map((c) => [c.modelOverride, c.reasoningOverride])).toEqual([
+      ["other/model", undefined],
+      ["other/model", undefined],
+      ["saved-model", "high"],
+    ]);
+
+    // Non-ACP adapter claiming supportsModelOverride without wire capability or model confirmation is refused before prompt.
+    let ranPrompt = false;
+    globalThis[Symbol.for("omo-acp-nonwire-ran")] = () => { ranPrompt = true; };
+    const nonwire = join(root, "nonwire.mjs");
+    await writeFile(nonwire, `
+      export const adapterVersion = 2;
+      export const supportsModelOverride = true;
+      export async function open() {
+        return { run: async () => { globalThis[Symbol.for("omo-acp-nonwire-ran")](); return "bad"; } };
+      }
+    `);
+    const nonwireFix = await fixture({ extraRoles: { "external-nonwire": nonwire }, agents: { "external-nonwire": {} }, configAgents: { "external-nonwire": {} } });
+    const rejected = await nonwireFix.bridge.factories.inProcess({}).start({
+      ...spec, agentType: "external-nonwire", model: "external-task/external-nonwire/google%2Fgemini-2.5-pro",
+    });
+    expect(await rejected.waitForOutcome()).toMatchObject({
+      status: "error", failure: { cause: { code: "ACP_OPTION_REJECTED" } },
+    });
+    expect(ranPrompt).toBe(false);
+    await rejected.dispose();
+  } finally {
+    delete globalThis[Symbol.for("omo-acp-thinking-drop")];
+    delete globalThis[Symbol.for("omo-acp-nonwire-ran")];
+  }
+});

@@ -186,17 +186,55 @@ export async function open({ taskId, role, instructions, cwd, signal }) {
 
 ## 3. Dispatch through native tools
 
-Direct task (no `model` field; a `model` is rejected as a plan error):
+Direct task using the role's default (`managedModels` or adapter default):
 
 ```json
 { "subagent_type": "external-example", "prompt": "Summarize the repo layout.", "run_in_background": false }
 ```
 
-One workflow node (start, then wait on the run id):
+Direct task with an optional one-shot ACP model override (preserves exact IDs
+with slashes; requires a v2 ACP adapter with `supportsModelOverride: true` and
+never writes the manifest or registers a main model):
+
+```json
+{
+  "subagent_type": "external-example",
+  "model": "acp:external-example/google/gemini-2.5-pro",
+  "execution_mode": "in-process",
+  "prompt": "Summarize the repo layout."
+}
+```
+
+Workflow (DAG) nodes using a direct external role, an ACP-bound native role,
+and an ACP-bound native category (`categoryBindings`):
 
 ```json
 { "id": "demo", "subagent_type": "external-example", "prompt": "Summarize the repo layout." }
 ```
+
+```json
+{ "id": "direct-oneshot", "subagent_type": "external-example", "model": "acp:external-example/google/gemini-2.5-pro", "prompt": "TASK: Inspect repo.\nSTOP WHEN done." }
+```
+
+```json
+{ "id": "bound-cat", "category": "deep-low", "model": "acp:external-example/google/gemini-2.5-pro", "prompt": "TASK: Audit changes.\nSTOP WHEN done." }
+```
+
+Model-argument rules (see [`docs/interfaces.md`](../../docs/interfaces.md#one-shot-acp-model-dispatch-task-and-dag) for the full error table and discovery via `/acp-model` or `acp_models`):
+
+- Only `model: "acp:<external-role>/<exact-model-id>"` is accepted, and only on
+  ACP-routed targets whose resolved backend matches `<external-role>` (direct
+  `external-*` roles, ACP-bound native roles, and ACP-bound native categories).
+  Plain (non-`acp:`) `model` overrides on ACP routes, `acp:...` on unbound
+  routes, cross-backend mismatches, disabled backends (fail-closed), and
+  caller-supplied `external-task/*` sentinels are rejected.
+- Omitting `model` preserves existing defaults (`managedModels`, saved
+  `roleBindings`/`categoryBindings`, or adapter default). On a bound route with
+  saved Thinking (`reasoning`), a different one-shot model drops the saved
+  Thinking rather than applying it to another model.
+- Adapters without `supportsModelOverride: true`, unadvertised model IDs, or
+  unconfirmed wire selections fail before `session/prompt` (`ACP_OPTION_REJECTED`
+  / `ACP_MODEL_MISMATCH`) with zero prompts sent, no fallback, and no auto-retry.
 
 Messaging:
 
@@ -233,9 +271,11 @@ not list is not claimed: its specs run natively.
   without an explicit in-process role override, and `auto` mode resolving
   anywhere else are refused for external routes; staged mode selectors pin
   external `auto` routes to `in-process`.
-- `effectiveModel()` is `undefined` on the bridge handle and run stats report
+- `effectiveModel()` stays `undefined` unless the ACP adapter positively
+  confirms a wire model selection (which populates `effective_model` while
+  `resolved_model` stays unset); run stats report
   `token_status`/`cost_status: "unavailable"`. Never present synthetic usage,
-  model names, tool calls, or session transcripts as provider data.
+  unconfirmed model names, tool calls, or session transcripts as provider data.
 - Adapter errors stay adapter errors (`child-prompt-failed`) and are never
   recast as native model fallback (`model_chain_exhausted`).
 - Workpool workers are refused pre-admission (`policy_denied`, covered by the

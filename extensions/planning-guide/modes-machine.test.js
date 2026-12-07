@@ -1,53 +1,75 @@
-import { expect, test } from "bun:test";
-import planningGuide, { pickModeWith, stepModeIndex, visibleCells } from "./index.js";
+import { expect, mock, test } from "bun:test";
+import planningGuide from "./index.js";
 import { commandPrefix } from "../shared/command.js";
 
-const stubTui = {
-  Key: { up: "up", down: "down", enter: "enter", escape: "escape", ctrl: (name) => `ctrl-${name}` },
+const stubTheme = { bold: (text) => text, fg: (_role, text) => text, bg: (_role, text) => text };
+const keys = { up: "\x1b[A", down: "\x1b[B", enter: "\r", escape: "\x1b" };
+mock.module("@earendil-works/pi-tui", () => ({
+  Input: class {},
+  Key: { ...keys, pageUp: "pageUp", pageDown: "pageDown", ctrl: (key) => `ctrl-${key}` },
   matchesKey: (data, key) => data === key,
-  truncateToWidth: (text, width) => String(text).slice(0, width),
-};
-const stubTheme = { bold: (text) => text, fg: (_role, text) => text };
+  visibleWidth: (line) => [...line].length,
+  truncateToWidth: (line, width) => [...line].slice(0, width).join(""),
+  wrapTextWithAnsi: (line) => [line],
+}));
 
-async function runPicker({ start = "omo", inputs = [], width = 40 } = {}) {
-  let current = start;
+const restrictedModes = ["liner", "chat", "pure", "purechat"];
+const journaledBot = { type: "custom", customType: "planning-guide.mode", data: { sessionId: "root", mode: "bot" } };
+
+async function runPicker({ start = "omo", inputs = [], width = 40, columns, launchMode, sessionFile } = {}) {
+  const commands = new Map();
   const saved = [];
   const notices = [];
   let view;
   let picked;
   let settled = false;
   const ctx = {
-    sessionManager: { getHeader: () => ({}), getSessionId: () => "root" },
+    mode: "tui",
+    hasUI: true,
+    sessionManager: { getHeader: () => ({}), getSessionId: () => "root", getSessionFile: () => sessionFile },
     ui: {
-      notify: (text) => notices.push(text),
+      notify: (text, level) => notices.push({ text, level }),
       custom: async (build) => {
-        view = build({ requestRender() {} }, stubTheme, {}, (choice) => {
+        view = build({ terminal: { rows: 30, columns }, requestRender() {} }, stubTheme, {}, (choice) => {
           picked = choice;
           settled = true;
           return choice;
         });
         for (const input of inputs) {
-          view.handleInput(input);
+          view.handleInput(keys[input]);
           if (settled) break;
         }
         return picked;
       },
     },
   };
-  await pickModeWith({
-    ctx, tui: stubTui, getMode: () => current, setMode: (value) => { saved.push(value); current = value; },
-  });
-  return { current, saved, notices, render: (w = width) => view.render(w) };
+  planningGuide({
+    on() {},
+    registerTool() {},
+    registerCommand(name, command) { commands.set(name, command); },
+    appendEntry(_type, { mode }) { saved.push(mode); },
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    setActiveTools() {},
+  }, { env: { OMO_RESTRICTED_SESSION_MODE: launchMode } });
+  const command = commands.get("mode");
+  if (!launchMode) await command.handler(start, ctx);
+  saved.length = 0;
+  await command.handler("", ctx);
+  return { current: saved.at(-1) ?? launchMode ?? start, saved, notices, render: (w = width) => view.render(w) };
 }
 
-function machineHost({ spawnedBy, entries = [], tuiWithoutCustom = false } = {}) {
+function machineHost({ spawnedBy, entries = [], tuiWithoutCustom = false, launchMode, sessionFile } = {}) {
   const commands = new Map();
   const hooks = new Map();
   const notices = [];
+  const tools = [];
+  const toolChanges = [];
   const ctx = {
     sessionManager: {
       getHeader: () => ({ spawnedBy }),
       getSessionId: () => "root",
+      getSessionFile: () => sessionFile,
       getEntries: () => entries,
     },
     ...(tuiWithoutCustom ? { hasUI: true, mode: "tui" } : {}),
@@ -57,16 +79,18 @@ function machineHost({ spawnedBy, entries = [], tuiWithoutCustom = false } = {})
     sessionKind: "interactive",
     getActiveTools: () => ["read", "write", "task"],
     getAllTools: () => [{ name: "read" }, { name: "write" }, { name: "task" }, { name: "task_output" }],
-    setActiveTools: () => {},
+    setActiveTools: (names) => toolChanges.push(names),
     on: (name, fn) => hooks.set(name, fn),
     registerCommand: (name, command) => commands.set(name, command),
-    registerTool() {},
+    registerTool: ({ name }) => tools.push(name),
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-  });
+  }, { env: { OMO_RESTRICTED_SESSION_MODE: launchMode } });
   return {
     entries,
     notices,
     hooks,
+    tools,
+    toolChanges,
     ctx,
     async mode(args) {
       await commands.get("mode")?.handler(args, ctx);
@@ -94,6 +118,59 @@ test("machine query reports the current mode without a write", async () => {
     level: "info",
   });
   expect(session.entries).toHaveLength(0);
+});
+
+test.each(restrictedModes)("machine request for %s from journaled Bot requires restart without changing tools or journal", async (requestedMode) => {
+  const sessionFile = "/test/sessions/previous chat.jsonl";
+  const session = machineHost({ entries: [journaledBot], sessionFile });
+  await session.hooks.get("session_start")({}, session.ctx);
+  const toolChanges = session.toolChanges.length;
+  await session.mode(`--json ${JSON.stringify({ value: requestedMode })}`);
+  expect(session.result()).toEqual({
+    version: 1, command: "mode", ok: true, level: "info",
+    result: { mode: "bot", previous: "bot", changed: false, restartRequired: true, requestedMode, sessionFile },
+  });
+  expect(session.toolChanges).toHaveLength(toolChanges);
+  expect(session.entries).toEqual([journaledBot]);
+});
+
+test.each(restrictedModes)("machine query and no-op report pinned %s; leaving it requires a normal launch", async (launchMode) => {
+  const session = machineHost({ launchMode, entries: [journaledBot] });
+  await session.hooks.get("session_start")?.({}, session.ctx);
+  for (const args of ["--json", `--json ${JSON.stringify({ value: launchMode })}`]) {
+    session.notices.length = 0;
+    await session.mode(args);
+    expect(session.result().result).toEqual({ mode: launchMode, previous: launchMode, changed: false });
+  }
+  session.notices.length = 0;
+  await session.mode('--json {"value":"standard"}');
+  expect(session.result().result).toEqual({
+    mode: launchMode, previous: launchMode, changed: false, restartRequired: true, requestedMode: "standard",
+  });
+  expect(session.entries).toEqual([journaledBot]);
+});
+
+test.each(restrictedModes)("pinned %s registers no prompt, context, or task forwarding effects", async (launchMode) => {
+  const session = machineHost({ launchMode, entries: [journaledBot] });
+  await session.hooks.get("session_start")?.({}, session.ctx);
+  if (launchMode === "chat" || launchMode === "purechat") {
+    expect([...session.hooks.keys()]).toEqual(["user_bash"]);
+    expect(session.hooks.get("user_bash")()).toMatchObject({ result: { exitCode: 1, cancelled: false } });
+  } else {
+    expect([...session.hooks.keys()]).toEqual([]);
+  }
+  expect(session.tools).toEqual([]);
+  expect(session.toolChanges).toEqual([]);
+});
+
+test("machine transition between restricted profiles preserves the current pin and file", async () => {
+  const sessionFile = "/test/sessions/pinned.jsonl";
+  const session = machineHost({ launchMode: "liner", sessionFile });
+  await session.mode('--json {"value":"purechat"}');
+  expect(session.result().result).toEqual({
+    mode: "liner", previous: "liner", changed: false, restartRequired: true, requestedMode: "purechat", sessionFile,
+  });
+  expect(session.entries).toEqual([]);
 });
 
 test("machine set persists like the legacy command", async () => {
@@ -167,7 +244,26 @@ test("legacy bare and explicit commands keep their plain behavior", async () => 
   await session.mode("bot");
   expect(session.notices.at(-1).text).toBe("Session mode: bot");
   await session.mode("quiet");
-  expect(session.notices.at(-1).text).toBe("Usage: /mode [standard | bot | omo]");
+  expect(session.notices.at(-1).text).toBe("Usage: /mode [omo | standard | bot | liner | chat | pure | purechat]");
+});
+
+test("plain command warns and shell-quotes a session file without claiming a live switch", async () => {
+  const session = machineHost({ sessionFile: "/test/session's $(example).jsonl" });
+  await session.mode("  ChAt  ");
+  expect(session.notices).toEqual([{
+    level: "warning",
+    text: "Session mode: omo (unchanged). Restart required: omo --session-mode chat --session '/test/session'\\''s $(example).jsonl'",
+  }]);
+  expect(session.entries).toEqual([]);
+});
+
+test("plain command omits a session path containing terminal controls", async () => {
+  const session = machineHost({ launchMode: "chat", sessionFile: "/test/unsafe\n\x1b[31m.jsonl" });
+  await session.mode("liner");
+  expect(session.notices).toEqual([{
+    level: "warning",
+    text: "Session mode: chat (unchanged). Restart required: omo --session-mode liner",
+  }]);
 });
 
 test("bare command without a TUI falls back to the legacy notice", async () => {
@@ -180,9 +276,9 @@ test("bare command without a TUI falls back to the legacy notice", async () => {
 test("picker lists every mode and starts on the current one", async () => {
   const seen = await runPicker({ start: "bot" });
   const lines = seen.render(56);
-  expect(lines.join("\n")).toContain("omo");
-  expect(lines.join("\n")).toContain("standard");
-  expect(lines.join("\n")).toContain("bot");
+  for (const name of ["omo", "standard", "bot", ...restrictedModes]) {
+    expect(lines.some((line) => new RegExp(`\\b${name}(?: \\(current\\))?  ·  \\S`, "u").test(line))).toBe(true);
+  }
   const marked = lines.filter((line) => line.includes("›"));
   expect(marked).toHaveLength(1);
   expect(marked[0]).toContain("bot");
@@ -191,29 +287,45 @@ test("picker lists every mode and starts on the current one", async () => {
 
 test("picker keys move with wrap-around, enter selects, escape keeps the mode", async () => {
   const wrapped = await runPicker({ start: "omo", inputs: ["up", "enter"] });
-  expect(wrapped.saved).toEqual(["bot"]);
-  expect(wrapped.current).toBe("bot");
-  expect(wrapped.notices.at(-1)).toBe("Session mode: bot");
+  expect(wrapped.saved).toEqual([]);
+  expect(wrapped.notices.at(-1)).toEqual({
+    text: "Session mode: omo (unchanged). Restart required: omo --session-mode purechat", level: "warning",
+  });
   const stepped = await runPicker({ start: "standard", inputs: ["down", "enter"] });
   expect(stepped.current).toBe("bot");
   const kept = await runPicker({ start: "standard", inputs: ["down", "escape"] });
   expect(kept.saved).toEqual([]);
   expect(kept.current).toBe("standard");
-  expect(kept.notices.at(-1)).toBe("Session mode: standard");
+  expect(kept.notices.at(-1)).toEqual({ text: "Session mode: standard", level: "info" });
 });
 
 test("picker renders within the requested width", async () => {
   const seen = await runPicker({ start: "omo" });
   for (const line of seen.render(28)) {
-    expect(visibleCells(line)).toBeLessThanOrEqual(28);
+    expect([...line].length).toBeLessThanOrEqual(28);
   }
   expect(seen.render(28).join("\n")).toContain("Enter");
 });
 
-test("selection steps wrap and cell width ignores ANSI escapes", () => {
-  expect(stepModeIndex(0, -1, 3)).toBe(2);
-  expect(stepModeIndex(2, 1, 3)).toBe(0);
-  expect(visibleCells("\u001b[31mhi\u001b[0m")).toBe(2);
+test("picker keeps its right border on screen when the host offers a wider canvas", async () => {
+  const seen = await runPicker({ columns: 55 });
+  const lines = seen.render(86);
+  expect([...lines[0]]).toHaveLength(55);
+  expect(lines[0]).toEndWith("╮");
+  expect(lines.at(-1)).toEndWith("╯");
+});
+
+test("picker wraps from the last mode to the first", async () => {
+  const sessionFile = "/test/sessions/reopen this.jsonl";
+  const current = await runPicker({ launchMode: "purechat", sessionFile, inputs: ["enter"] });
+  expect(current.render(56).find((line) => line.includes("›"))).toContain("purechat (current)");
+  expect(current.notices).toEqual([{ text: "Session mode: purechat", level: "info" }]);
+  const seen = await runPicker({ launchMode: "purechat", sessionFile, inputs: ["down", "enter"] });
+  expect(seen.saved).toEqual([]);
+  expect(seen.notices).toEqual([{
+    text: "Session mode: purechat (unchanged). Restart required: launch normally with omo --session '/test/sessions/reopen this.jsonl', then use /mode omo.",
+    level: "warning",
+  }]);
 });
 
 test("a TUI without a custom view falls back to the legacy notice", async () => {

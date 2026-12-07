@@ -151,12 +151,12 @@ function install() {
   return handlers;
 }
 
-function openOverlay(frame, rows = 30, cols = 80) {
+function openOverlay(frame, rows = 30, cols = 80, customTheme = theme) {
   const handlers = install();
   const tui = makeTui(rows, cols);
   const widgets = new Map();
   handlers.get("session_start")({}, { hasUI: true, mode: "tui", ui: { setWidget: (id, factory) => widgets.set(id, factory) } });
-  widgets.get("agent-detail-style-anchor")(tui, theme);
+  widgets.get("agent-detail-style-anchor")(tui, customTheme);
   const component = {
     inputSeen: [],
     mouseSeen: [],
@@ -395,4 +395,47 @@ test("/agent-detail JSON returns only checked native status with no TUI calls", 
   expect(executeTool).toHaveBeenCalledTimes(5);
   expect(custom).not.toHaveBeenCalled();
   expect(setWidget).not.toHaveBeenCalled();
+});
+
+test("aligns palette, focused fold accent, SGR reset preservation, and tiny-terminal fallback", () => {
+  const palette = {
+    fg: (color, text) => {
+      const code = { borderMuted: 90, accent: 36, muted: 92, success: 32, error: 31 }[color] ?? 39;
+      return `\x1b[${code}m${text}\x1b[39m`;
+    },
+    bg: (color, text) => {
+      const code = { customMessageBg: 44, toolPendingBg: 40, selectedBg: 46 }[color] ?? 49;
+      return `\x1b[${code}m${text}\x1b[49m`;
+    },
+    bold: (text) => `\x1b[1m${text}\x1b[22m`,
+  };
+  const { component } = openOverlay(fullFrame(), 30, 80, palette);
+  const collapsed = component.render(76);
+  expect(collapsed[0]).toContain("\x1b[90m╭");
+  expect(collapsed[1]).toContain("\x1b[44m");
+  expect(collapsed.at(-2)).toContain("\x1b[44m");
+  expect(collapsed.at(-1)).toContain("\x1b[90m╰");
+  const focusedLine = collapsed.find((line) => line.includes("+2 lines · Expand"));
+  expect(focusedLine).toContain("\x1b[46m");
+  expect(focusedLine).toContain("\x1b[36massistant: first line");
+  // Expand all and confirm wrapped/styled lines contain no raw \x1b[0m reset that drops toolPendingBg.
+  component.handleInput("\x0f");
+  const expanded = component.render(76);
+  expect(expanded.some((line) => line.includes("\x1b[0m"))).toBe(false);
+  expect(expanded.some((line) => line.includes("\x1b[40m"))).toBe(true);
+  // Resizing below minimum dimensions falls back safely and Escape still closes natively.
+  expect(component.render(12)).toEqual(["Esc close"]);
+  expect(component.handleInput("\x1b")).toBe("native-input");
+});
+
+test("/agent-detail in TUI mode without --json only notifies without opening an overlay", async () => {
+  const events = new Map();
+  const commands = new Map();
+  const notify = mock();
+  const custom = mock();
+  agentDetailStyle({ on: events.set.bind(events), registerCommand: commands.set.bind(commands) });
+  await commands.get("agent-detail").handler("", { hasUI: true, mode: "tui", ui: { notify, custom } });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify.mock.calls[0][0]).toContain("/actions");
+  expect(custom).not.toHaveBeenCalled();
 });

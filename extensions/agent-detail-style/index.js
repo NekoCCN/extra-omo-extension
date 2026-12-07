@@ -39,17 +39,18 @@ function matches(data, key) {
 }
 
 function drawAgent({ title: agentTitle, metadata, blocks, cap, lineClipped }, folds, viewport, width, height, theme) {
+  if (width < 15 || height < 7) {
+    return [truncateToWidth(width >= 30 ? "Esc close · Terminal too small" : "Esc close", Math.max(1, width))];
+  }
   const inner = width - 4;
   const border = (text) => theme.fg("borderMuted", text);
   const pad = (text, background = "toolPendingBg") => {
-    const fill = " ".repeat(Math.max(0, inner - visibleWidth(text)));
-    return `${border("│")}${theme.bg(background, ` ${text}${fill} `)}${border("│")}`;
+    // Clipping or wrapping a styled span may emit a full reset; keep the card background.
+    const safe = text.replaceAll("\x1b[0m", "\x1b[22;39m");
+    const fill = " ".repeat(Math.max(0, inner - visibleWidth(safe)));
+    return `${border("│")}${theme.bg(background, ` ${safe}${fill} `)}${border("│")}`;
   };
-  const row = (text, background = "toolPendingBg") => {
-    // Clipping a styled label can emit a full reset; keep the card background.
-    const fitted = truncateToWidth(text, inner).replaceAll("\x1b[0m", "\x1b[22;39m");
-    return pad(fitted, background);
-  };
+  const row = (text, background = "toolPendingBg") => pad(truncateToWidth(text, inner), background);
   const wrapLines = (text, background = "toolPendingBg") => {
     const body = text === "(no transcript recorded for this task)" ? theme.fg("muted", "No transcript recorded") : text;
     return wrapTextWithAnsi(body, inner).map((line) => pad(line, background));
@@ -66,7 +67,9 @@ function drawAgent({ title: agentTitle, metadata, blocks, cap, lineClipped }, fo
   const tone = mark === "✗" ? "error" : mark === "✓" ? "success" : mark === "●" ? "accent" : "muted";
   const statusName = status.replace(/ \(.+\)$/u, "");
   const badge = theme.fg(tone, theme.bold([statusName, metadata.get("elapsed")].filter(Boolean).join("  ")));
-  const title = theme.fg("accent", theme.bold(agentTitle.replace(/  \(agent\)$/u, "")));
+  const title = theme.fg("accent", theme.bold(
+    agentTitle.replace(/  \(agent\)$/u, "").replace(/[\u0000-\u001f\u007f-\u009f]/gu, " "),
+  ));
   const details = [
     metadata.get("category"),
     metadata.get("turns") && `${metadata.get("turns")} turns`,
@@ -109,10 +112,9 @@ function drawAgent({ title: agentTitle, metadata, blocks, cap, lineClipped }, fo
     const inlineFirst = open && !toolGroup && visibleWidth(block.lines[0]) + visibleWidth(count) + 4 <= inner;
     const summary = toolGroup ? block.preview : inlineFirst ? block.lines[0]
       : open ? (rowLabel(block.preview) ?? block.preview) : block.preview;
-    flat.push(row(split(
-      theme.bold(theme.fg(focused ? "accent" : "muted", `${focused ? "›" : open ? "▾" : "▸"} `)) + summary,
-      theme.fg("muted", count),
-    ), focused ? "selectedBg" : "toolPendingBg"));
+    const marker = theme.bold(theme.fg(focused ? "accent" : "muted", `${focused ? "›" : open ? "▾" : "▸"} `));
+    const label = focused ? theme.fg("accent", summary) : summary;
+    flat.push(row(split(marker + label, theme.fg("muted", count)), focused ? "selectedBg" : "toolPendingBg"));
     if (open) for (const text of block.lines.slice(inlineFirst ? 1 : 0)) flat.push(...logRow(text));
   }
   if (flat.length === 0) flat.push(row(theme.fg("muted", "No transcript recorded")));
@@ -141,7 +143,7 @@ function drawAgent({ title: agentTitle, metadata, blocks, cap, lineClipped }, fo
   const end = Math.min(flat.length, start + pageSize);
   const scrollable = flat.length > pageSize;
   const position = `${start + 1}–${end} of ${flat.length}`;
-  lines.push(row(split(theme.bold(theme.fg("accent", "Transcript")), theme.fg("dim", position))));
+  lines.push(row(split(theme.bold(theme.fg("accent", "Transcript")), theme.fg("muted", position))));
   folds.hit.clear();
   for (let i = start; i < end; i++) {
     if (slots.has(i)) folds.hit.set(lines.length, slots.get(i));
@@ -149,7 +151,9 @@ function drawAgent({ title: agentTitle, metadata, blocks, cap, lineClipped }, fo
   }
   for (let i = end - start; i < pageSize; i++) lines.push(row(""));
   lines.push(...notice.map((text) => row(theme.fg("muted", text))));
-  const hints = ["Esc close", scrollable && "↑↓ / Wheel", slots.size > 0 && "Tab · Enter · Ctrl+O"].filter(Boolean).join(" · ");
+  const fullHints = ["Esc close", scrollable && "↑↓ / Wheel", slots.size > 0 && "Tab · Enter · Ctrl+O"].filter(Boolean).join(" · ");
+  const compactHints = ["Esc close", scrollable && "↑↓", slots.size > 0 && "Tab · Enter"].filter(Boolean).join(" · ");
+  const hints = [fullHints, compactHints, "Esc close", "Esc"].find((text) => visibleWidth(text) <= inner) ?? "Esc";
   lines.push(
     row(theme.fg("muted", hints), "customMessageBg"),
     border(`╰${"─".repeat(width - 2)}╯`),

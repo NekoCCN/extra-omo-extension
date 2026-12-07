@@ -7,18 +7,20 @@ run inside OmO itself; no terminal multiplexer is required.
 | Command | OmO TUI | RPC and CLI |
 | --- | --- | --- |
 | `mode` | Pick the current session's mode | Show or change `omo`, `standard`, or `bot` |
-| `prompts` | Manage saved prompts and choose when they apply | RPC only: list, read, add, update, or remove prompts |
+| `prompts` | Search and manage saved prompts and choose when they apply | Native RPC and `omo-ext`: list, read, add, update, or remove prompts |
 | `auto-compact` | Inspect usage and preview a model's reserve boundary | Show, preview, set, or remove the user override |
 | `subagent-model` | Create and search native routes; edit per-role/category ACP bindings, ACP Thinking, and managed direct defaults (surfaces disabled backends and blocks new bindings to them) | Create, list, show, probe ACP bindings, or apply a confirmed edit |
-| `acp-model` | List manifest ACP backends, browse advertised models (including read-only), confirm direct-role defaults, toggle backend enablement, and run preflight or confirmed verify | List backends, catalogue or inspect advertised models, preflight or verify one role, set/clear direct-role defaults, and enable/disable backends |
+| `acp-model` | Open a first-screen searchable cross-backend `模型列表` (with exact one-shot dispatch refs), manage manifest ACP backends, browse per-role advertised models (including read-only), confirm direct-role defaults, toggle backend enablement, and run preflight or confirmed verify | List backends, catalogue or inspect advertised models with `ref`/`selectable`/`reason`, preflight or verify one role, set/clear direct-role defaults, and enable/disable backends; also registers the read-only `acp_models` tool |
 | `agent-detail` | Open task details from a native Agent link or `/actions` | Read a known task's status from its owning session; no transcript or output |
 | `actions` | Open the keyboard-friendly sidebar action picker | Report available actions and their machine equivalents |
 | `background` | Inspect jobs and monitors, with previews where available | Read this session's job and monitor IDs, states, and counts; no screen text or logs |
 
 The existing `herdr-status` plugin is unchanged and is not part of this
 command interface. The ACP extension is listed in `package.json` and
-registers `/acp-model`. The ACP runtime bridge is opt-in; normal package
-installation does not patch the OmO runtime.
+registers `/acp-model` plus the read-only [`acp_models`](#read-only-discovery-tool-acp_models)
+discovery tool (no model prompts, no main `/model` registration). The ACP
+runtime bridge is opt-in; normal package installation does not patch the OmO
+runtime.
 
 ## Plain CLI
 
@@ -75,10 +77,37 @@ approval dialog opens. Default queries do not invoke a model. The sole
 inference opt-in is `verify:true` with `confirm:true` for a named role on
 `/acp-model`.
 
+## Restricted session modes
+
+`/mode` lists `liner`, `chat`, `pure`, and `purechat` alongside the existing
+live modes. Start a dedicated process with `omo-session --session-mode <mode>`
+(or `omo --session-mode <mode>` when using the integrated local launcher).
+To keep a conversation, close its current instance first and pass its file
+with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
+
+| Mode | Agent tools | Startup |
+| --- | --- | --- |
+| `liner` | Normal built-in tools except `eval`; no native Task, DAG, workpool or ACP dispatch | No command hooks or rule hooks; native MCP and ordinary skills remain available |
+| `chat` | Only `read`, `grep`, `find`, `ls`, `web_search`, `webfetch` where registered; direct shell input is also refused | Native hooks, MCP and ordinary skills can load |
+| `pure` | Ordinary built-in coding tools, including shell and editing | No MCP, Skills, command hooks or rule hooks |
+| `purechat` | Same read/search ceiling and shell refusal as `chat` | Same startup restrictions as `pure` |
+
+These dedicated launches bypass the ACP overlay and automatic user extensions.
+OmO's optional plugin is disabled, including its task engine and bundled
+integrations. Hook-free launches also skip project settings that could re-enable
+hooks and use a private copy of startup settings; changes to that copy are not
+saved to your original configuration. This is a session policy, not an OS sandbox.
+
+Entering or leaving a restricted mode does not hot-reload resources or change
+the current session journal. `/mode --json {"value":"purechat"}` from OmO
+returns `{"mode":"omo","previous":"omo","changed":false,"restartRequired":true,"requestedMode":"purechat"}`
+in the receipt's `result`, plus `sessionFile` when a saved file is available.
+To return to a normal mode, reopen without `--session-mode`, then use `/mode`.
+
 ## Prompt library
 
-Open `/prompts` to add, edit, rename, enable, disable, or delete a prompt
-in the native TUI. The library is shared by sessions under the same
+Open `/prompts` to search your library or add, edit, rename, enable,
+disable, or delete a prompt in the native TUI. The library is shared by sessions under the same
 agent home (`prompts.json`), not by Git repositories. A new prompt is
 saved disabled. Disabling it keeps its text and schedule; deleting it
 removes the entry and requires confirmation.
@@ -110,8 +139,12 @@ For RPC, use `/prompts --json` followed by one of these JSON objects:
 
 For an update, supply at least one of `text`, `nextName`, `mode`, and
 `enabled`.
-The management interface does not invoke a model. The standalone
-`omo-ext` CLI does not expose `prompts`.
+The management interface does not invoke a model. The same request objects
+work with the standalone CLI:
+
+```sh
+node bin/omo-ext.js prompts --data '{"action":"list"}' --json
+```
 
 ## Configuration operations
 
@@ -271,8 +304,8 @@ Remove any startup flag that loads the old standalone health extension.
 | Action | Request | Result |
 | --- | --- | --- |
 | `list` | `{}` or `{"action":"list"}` | Every manifest role with `enabled`, `managed`, `managedModel`, `boundRoles`, `boundCategories`, `scope: "next_staged_runtime"`, and `restartRequired: true`. Does not start adapters. |
-| `models` (catalogue) | `{"action":"models"}` | Probes every **enabled** manifest backend without sending a model prompt and returns each role's currently advertised `models` and `reasoning` choices; individual failures are reported per entry without masking other backends. |
-| `models` (single role) | `{"action":"models","role":"external-example"}` | Probes that role (enabled or disabled, managed or read-only; no model prompt) and returns its currently advertised `models`, `reasoning`, `status`, `auth`, `configured`, `selected`, and metadata. |
+| `models` (catalogue) | `{"action":"models"}` | Probes every **enabled** manifest backend without sending a model prompt and returns `{ manifest, roles }`. Each role reports `supportsModelOverride`, `status`, `auth`, `selected`, `reasoning`, and `models` entries with `{ id, label, ref, selectable, reason? }`. `ref` is `"acp:<external-role>/<exact-model-id>"` (or `null` when non-portable). `selectable: true` requires `enabled`, `status: "ready"`, `supportsModelOverride: true`, and a portable ID (no `managedModels` opt-in needed). Read-only adapters (`reason: "override_unsupported"`), non-portable/redacted IDs (`reason: "non_portable_model_id"`), non-ready statuses, empty model lists, and per-backend probe failures are reported honestly without masking other backends. |
+| `models` (single role) | `{"action":"models","role":"external-example"}` | Probes that role (enabled or disabled, managed or read-only; no model prompt) and returns the same summary including `models` with `ref`, `selectable`, and `reason` (`"backend_disabled"` when the role is disabled in `disabledBackends`). |
 | `health` | `{"action":"health","role":"external-example"}` | No-cost preflight (`verify` defaults to `false`, `verification: "not_run"`). Optional `model` previews a candidate override. Passing `verify:true` sends one model prompt and requires `confirm:true` (otherwise `confirmation_required`). |
 | `set` | `{"action":"set","role":"external-example","model":"advertised-model-id","confirm":true}` | Writes the **direct role default** to `managedModels` only after the adapter advertises and confirms that ID; explicit `"model":null` clears back to the adapter default. Read-only roles fail with `external_model_read_only`; `confirm:false` fails with `confirmation_required`. |
 | `enable` / `disable` | `{"action":"disable","role":"external-example","confirm":true}` (or `"action":"enable"`) | Atomically updates `disabledBackends` in the manifest (`disable` writes `true`; `enable` removes the key) for either managed or read-only roles. `confirm:false` fails with `confirmation_required`. |
@@ -301,6 +334,239 @@ Native RPC (send raw JSON after `--json` in the `prompt` message, then read the
 {"type":"prompt","id":"acp-verify","message":"/acp-model --json {\"action\":\"health\",\"role\":\"external-example\",\"verify\":true,\"confirm\":true}"}
 ```
 
+### Searchable TUI model list (`模型列表`)
+
+Opening `/acp-model` in the TUI displays a searchable first-screen picker
+(`ACP 模型与后端`) whose first entry is `模型列表` followed by every manifest
+backend (enabled and disabled). Selecting `模型列表` probes only **enabled**
+manifest backends without sending a model prompt (disabled backends are skipped
+without probing and counted in the header) and opens a cross-backend searchable
+catalogue:
+
+- Selectable entries display their exact dispatch reference
+  `acp:<external-role>/<exact-model-id>` tagged `可单次派发` (or
+  `可单次派发 · 当前选中` when matching the backend's current selection).
+- Advertised models on read-only adapters (`supportsModelOverride: false`)
+  remain visible and searchable, tagged `仅只读通告（不支持模型覆盖）` rather
+  than selectable. Non-portable or redacted model IDs are tagged
+  `不可派发（模型 ID 不可移植）`.
+- Enabled backends that advertise no models or fail preflight appear honestly as
+  `无已通告模型（ready）` or `探测失败 / 无可用模型（<status> …）`.
+- Choosing an entry only prints its one-shot dispatch reference (or why it is
+  not selectable) in a notification. It sends no model prompt, does not add
+  models to `/model`, and does not write the manifest.
+
+Plain CLI output (`node bin/omo-ext.js acp-model --data '{"action":"models"}'`)
+similarly shows `Override: supported | read-only` and tags each entry as
+`acp:<external-role>/<exact-model-id> [selectable]` or
+`[read-only: <reason>]` (and `Models: none` when empty or unavailable).
+
+### Read-only discovery tool: `acp_models`
+
+When loaded in OmO, the `acp-model` extension also registers a read-only
+model-facing tool named `acp_models` (`runs: "brain"`). It lets the dispatching
+agent discover exact `acp:<external-role>/<exact-model-id>` references before
+calling `task` or `workflow`, without sending any model prompt and without
+adding ACP models to `/model`.
+
+Parameters (`additionalProperties: false`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `backend` | `string` (optional, non-empty, no whitespace or control characters) | Filter to one backend by full manifest role (e.g. `"external-codex"`) or stripped backend name (e.g. `"codex"`). Omit (`{}`) to inspect all enabled manifest backends. |
+
+Examples:
+
+```json
+{}
+```
+
+```json
+{"backend":"codex"}
+```
+
+```json
+{"backend":"external-codex"}
+```
+
+Behavior and bounds:
+
+- Unfiltered calls probe enabled manifest backends only and omit disabled ones.
+  Passing a disabled backend explicitly does **not** probe it; it returns a
+  non-error entry with `enabled: false`, `status: "disabled"`, and `models: []`.
+- Passing an unknown backend or invalid/extra arguments returns an error tool
+  result (`isError: true`).
+- Output distinguishes `[selectable]` (and `[selectable, selected]`) from
+  `[read-only: <reason>]` and lists empty (`models: none`) or failed backends
+  honestly. Local manifest/adapter file paths and adapter secrets are omitted.
+- Output is bounded to at most 24 roles, 40 models per role (preserving the
+  currently `selected` model in the slice if truncated), and 8,000 text
+  characters. Structured `details` returns
+  `{ scope: "task_and_dag_dispatch_only", roles, truncated }`.
+
+### One-shot ACP model dispatch (Task and DAG)
+
+On a staged OmO **5.1.99** runtime, native `task` (single and batch) and
+`workflow` (DAG) calls accept an optional one-shot ACP model override using the
+`acp:` namespace:
+
+```text
+model: "acp:<external-role>/<exact-model-id>"
+```
+
+- `<external-role>` must match `external-[a-z0-9][a-z0-9-]*` and must match the
+  resolved ACP backend for that target (either the direct external role itself,
+  or the `backend` in `roleBindings` / `categoryBindings`).
+- `<exact-model-id>` is everything after the first `/` following
+  `<external-role>`. Exact IDs containing slashes or colons are preserved
+  verbatim (for example `acp:external-acp/google/gemini-2.5-pro` or
+  `acp:external-acp/org/team/claude:high`). Model IDs must be non-empty, at most
+  160 characters, and contain no whitespace, control characters, or directional
+  overrides.
+- **Supported targets (tested on staged OmO 5.1.99):**
+  1. Direct external roles (`subagent_type: "external-*"`).
+  2. ACP-bound native roles (`roleBindings`, including bound built-in roles such
+     as `explore` and custom roles such as `delivery-worker`).
+  3. ACP-bound native categories (`categoryBindings`, including canonicalized
+     aliases such as `deep` → `deep-low`), in single `task`, batch `tasks`, and
+     `workflow` DAG nodes (including `workflow retry` from the DAG journal).
+
+#### Direct `task` examples
+
+Direct external role (exact model ID containing slashes):
+
+```json
+{
+  "subagent_type": "external-acp",
+  "model": "acp:external-acp/google/gemini-2.5-pro",
+  "execution_mode": "in-process",
+  "prompt": "Summarize the repository layout."
+}
+```
+
+ACP-bound native role (`roleBindings["delivery-worker"].backend === "external-acp"`):
+
+```json
+{
+  "subagent_type": "delivery-worker",
+  "model": "acp:external-acp/org/team/claude:high",
+  "execution_mode": "in-process",
+  "prompt": "Review the staged diff."
+}
+```
+
+ACP-bound native category (`categoryBindings["deep-low"].backend === "external-acp"`):
+
+```json
+{
+  "category": "deep-low",
+  "model": "acp:external-acp/google/gemini-2.5-pro",
+  "execution_mode": "in-process",
+  "prompt": "Audit the error handling path."
+}
+```
+
+Batch `task` item with an ACP-bound category:
+
+```json
+{
+  "tasks": [
+    {
+      "category": "deep-low",
+      "model": "acp:external-acp/google/gemini-2.5-pro",
+      "prompt": "Check bridge validation rules."
+    }
+  ],
+  "execution_mode": "in-process"
+}
+```
+
+#### `workflow` (DAG) example
+
+```json
+{
+  "action": "start",
+  "definition": {
+    "key": "acp-oneshot-example",
+    "name": "ACP One-Shot DAG",
+    "nodes": [
+      {
+        "id": "direct",
+        "subagent_type": "external-acp",
+        "model": "acp:external-acp/google/gemini-2.5-pro",
+        "prompt": "TASK: Inspect module A.\nSTOP WHEN done."
+      },
+      {
+        "id": "bound-role",
+        "subagent_type": "delivery-worker",
+        "model": "acp:external-acp/org/team/claude:high",
+        "dependsOn": ["direct"],
+        "prompt": "TASK: Review findings.\nSTOP WHEN done."
+      },
+      {
+        "id": "bound-cat",
+        "category": "deep-low",
+        "model": "acp:external-acp/google/gemini-2.5-pro",
+        "dependsOn": ["bound-role"],
+        "prompt": "TASK: Produce final summary.\nSTOP WHEN done."
+      }
+    ]
+  }
+}
+```
+
+DAG route persistence, fingerprinting, recovery specs, and explicit
+`workflow retry` preserve `category` + `model` (and `subagent_type` + `model`)
+from the DAG journal.
+
+#### Defaults, Thinking isolation, and caveats
+
+- **Unchanged defaults:** Omitting `model` keeps the existing default route
+  (`managedModels[role]` or adapter default for direct external roles; saved
+  `roleBindings` / `categoryBindings` `model` and `reasoning` for bound routes).
+  Unbound native roles and categories keep stock OmO behavior, including plain
+  model overrides on ordinary native roles where stock OmO allows them.
+- **Saved Thinking is not carried to a different model:** If an ACP-bound native
+  role or category has saved `reasoning` (Thinking) for its bound `model`, a
+  one-shot dispatch targeting a **different** `acp:...` model drops the saved
+  Thinking instead of applying it to the wrong model. Passing the same model ID
+  as the saved binding (or omitting `model`) keeps the saved Thinking.
+- **No main `/model` registration:** Neither `acp:<external-role>/<model-id>`
+  nor the internal `external-task/...` dispatch sentinel is registered in OmO's
+  native model registry or `/model` list, and `set_model` rejects them. Task
+  records keep `resolved_model` unset; once the ACP adapter confirms the model
+  on the wire, `effective_model` (`{ provider, model_id, display, source }`) is
+  populated on the Task result, live progress activity, batch item detail, and
+  DAG node snapshots.
+- **No manifest write & no `managedModels` opt-in required:** One-shot dispatch
+  never writes `managedModels`, `roleBindings`, `categoryBindings`, `omo.json`,
+  or `settings.json`. It requires a v2 ACP adapter with
+  `supportsModelOverride: true` (`allowModelOverride: true` in
+  `defineAcpAdapter`), not a `managedModels` entry in the manifest.
+
+#### Errors and refusals
+
+Both the planner and the runner validate the route and fail closed without
+falling back to native models or sending a prompt:
+
+| Condition | Exact error / code |
+| --- | --- |
+| Disabled ACP backend (direct, bound role, or bound category) | Planner / runner fails closed with `External subagent backend <role> is disabled`, `Bound subagent <role> backend <backend> is disabled`, or `Bound subagent category <category> backend <backend> is disabled`. |
+| Unbound native category with `model: "acp:..."` | Stock guard error `category_with_model` (`Provide EITHER category OR model, never both. ...`). |
+| Unbound built-in native agent (e.g. `librarian`) with `model: "acp:..."` | Stock guard error `agent_with_model`. |
+| Unbound ordinary/custom native role with `model: "acp:..."` | Planner error `invalid_target`: `ACP model references require an ACP-routed target`. |
+| Plain (non-`acp:`) `model` on an ACP-routed target | Stock guard (`category_with_model` / `agent_with_model`) or planner error `External subagents do not accept an explicit model` / `Bound subagents do not accept an explicit model` / `Bound categories do not accept an explicit model`. |
+| Caller passes internal `external-task/...` sentinel as `model` | Planner error `invalid_target`: `External task routes cannot be used as models`. |
+| Malformed `acp:` ref (missing `/`, empty backend or model, non-`external-*` backend, whitespace, or >160 chars) | Planner error `invalid_target`: `Invalid ACP model reference; expected acp:<external-role>/<model-id>`. |
+| `acp:<other-role>/...` does not match target route's backend | Planner error `invalid_target`: `ACP model backend <other-role> does not match target backend <targetBackend>`. |
+| Adapter lacks `adapterVersion: 2`, `supportsModelOverride: true`, or verified ACP wire model confirmation | Runner fails **before** `session/prompt` with `[ACP_OPTION_REJECTED]`. |
+| Requested model ID is not advertised by the backend in `session/new` `configOptions` | Adapter fails **before** `session/prompt` with `[ACP_OPTION_REJECTED]`. |
+| Backend does not confirm the exact requested model ID after `session/set_config_option` | Adapter/runner fails **before** `session/prompt` with `[ACP_MODEL_MISMATCH]`. |
+
+All runner/wire model rejections (`ACP_OPTION_REJECTED`, `ACP_MODEL_MISMATCH`)
+abort before `session/prompt` (zero prompts sent), never fall back to another
+model, and are excluded from automatic retry.
+
 ### Scope, semantics, and safety boundaries
 
 - **Manifest enablement vs. native role registration:** `enable` and `disable`
@@ -311,12 +577,15 @@ Native RPC (send raw JSON after `--json` in the `prompt` message, then read the
   revalidation instead of falling back to native model routing. Enabling a
   backend in the manifest does not register the role in OmO's native config or
   authenticate the provider.
-- **Direct role defaults vs. per-role/category bindings:** `/acp-model` `set`
-  writes `managedModels[role]`, which sets the default `modelOverride` for
-  **direct** external role dispatch (not a per-task override). Explicit
-  per-role (`roleBindings`) and per-category (`categoryBindings`) ACP bindings
-  are configured separately in `/subagent-model` with their own `model` and
+- **Direct role defaults vs. per-role/category bindings vs. one-shot dispatch:**
+  `/acp-model` `set` writes `managedModels[role]`, which sets the default
+  `modelOverride` for **direct** external role dispatch. Explicit per-role
+  (`roleBindings`) and per-category (`categoryBindings`) ACP bindings are
+  configured separately in `/subagent-model` with their own `model` and
   optional `reasoning` choices; editing one does not overwrite the other.
+  Per-call overrides on Task/DAG nodes use
+  `model: "acp:<external-role>/<exact-model-id>"` at dispatch and never write
+  the manifest.
 - **Advertised models vs. all vendor models:** Discovery and selection reflect
   only the exact model IDs the adapter currently advertises during preflight
   (`health.model.choices`), not every model a vendor offers across all plans or
@@ -329,11 +598,11 @@ Native RPC (send raw JSON after `--json` in the `prompt` message, then read the
   model registry, does **not** change the main session's default model, and
   does **not** modify credentials, adapter code, or approval policy.
 - **No-cost preflight vs. confirmed verify:** `list` reads the manifest without
-  starting backends; `models` and default `health` open and close a preflight
-  session with zero model turns (`verification: "not_run"`). Only explicit
-  verification (`verify:true` with `confirm:true` in RPC/CLI, or confirming
-  paid Verify in the TUI) sends **one** real model prompt, which may incur
-  provider cost or quota. Health probes without a persona do not establish
+  starting backends; `models`, the `acp_models` tool, and default `health` open
+  and close a preflight session with zero model turns (`verification: "not_run"`).
+  Only explicit verification (`verify:true` with `confirm:true` in RPC/CLI, or
+  confirming paid Verify in the TUI) sends **one** real model prompt, which may
+  incur provider cost or quota. Health probes without a persona do not establish
   whether a direct role can deliver system instructions.
 - **Restart required:** All manifest writes (`set`, `enable`, `disable`) return
   `scope: "next_staged_runtime"` and `restartRequired: true`. Changes take

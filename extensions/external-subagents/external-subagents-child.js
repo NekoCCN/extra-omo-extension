@@ -27,7 +27,7 @@ function confirmedFrom(instance) {
   return { provider, id };
 }
 
-export function childFor(spec, { modulePath, modelOverride, bound = false, reasoningOverride, openJournal }) {
+export function childFor(spec, { modulePath, modelOverride, bound = false, reasoningOverride, requireWireModel = false, openJournal }) {
   const controller = new AbortController();
   const listeners = new Set();
   const sends = new Set();
@@ -213,6 +213,23 @@ export function childFor(spec, { modulePath, modelOverride, bound = false, reaso
         });
         if (controller.signal.aborted) return "";
         if (!instance || typeof instance.run !== "function") throw new Error("Invalid external adapter contract");
+        if (requireWireModel) {
+          const confirmed = confirmedFrom(instance);
+          if (instance[acpInstance] !== true && !confirmed) {
+            try { await instance.dispose?.(); } catch {}
+            instance = undefined;
+            throw Object.assign(new Error("[ACP_OPTION_REJECTED] backend=generic stage=options: The bound adapter does not support verified ACP wire model selection."), {
+              code: "ACP_OPTION_REJECTED",
+            });
+          }
+          if (!confirmed || confirmed.id !== modelOverride) {
+            try { await instance.dispose?.(); } catch {}
+            instance = undefined;
+            throw Object.assign(new Error("[ACP_MODEL_MISMATCH] backend=generic stage=options: The backend did not confirm the requested ACP model selection."), {
+              code: "ACP_MODEL_MISMATCH",
+            });
+          }
+        }
         await startTranscript();
         if (controller.signal.aborted) return "";
         if (!disposed) {

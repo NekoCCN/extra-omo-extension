@@ -72,13 +72,13 @@ function source(initialRows, preview = async () => undefined) {
   };
 }
 
-function host({ width = 48, rows = 12 } = {}) {
+function host({ width = 48, rows = 12, theme: customTheme } = {}) {
   const editor = { draft: "未提交 draft", handleInput: mock() };
   const stack = [];
   let focus = editor;
   let redraws = 0;
   const tui = { terminal: { columns: width + 4, rows }, requestRender: () => { redraws += 1; } };
-  const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
+  const theme = customTheme ?? { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
   const hide = (entry) => {
     const index = stack.indexOf(entry);
     if (index === -1) return;
@@ -409,4 +409,96 @@ test("the narrow /actions picker keeps Escape visible across filtering and empty
   popup.type(keys.escape);
   await closed;
   expect(popup.stack).toHaveLength(0);
+});
+
+function paletteTheme() {
+  const tokens = {
+    fg: { borderMuted: 90, accent: 36, muted: 92, warning: 33, success: 32, error: 31 },
+    bg: { customMessageBg: 44, toolPendingBg: 40, selectedBg: 46 },
+  };
+  return {
+    fg: (color, text) => `\x1b[${tokens.fg[color] ?? 39}m${text}\x1b[39m`,
+    bg: (color, text) => `\x1b[${tokens.bg[color] ?? 49}m${text}\x1b[49m`,
+    bold: (text) => `\x1b[1m${text}\x1b[22m`,
+  };
+}
+
+test("/actions aligns reference picker palette, width cap, guidance placement, match count, and overlay ownership", async () => {
+  const events = new EventEmitter();
+  const commands = new Map();
+  const open = mock(async () => {});
+  const runAgent = mock(async () => {});
+  let entries = [];
+  registerSidebarActions(
+    { on: events.on.bind(events), registerCommand: commands.set.bind(commands) },
+    { bg: { open }, agents: () => entries },
+  );
+  const popup = host({ width: 120, rows: 20, theme: paletteTheme() });
+  const closed = commands.get("actions").handler("", popup.ctx);
+  await Promise.resolve();
+  const emptyLinksFrame = popup.frame();
+  expect(emptyLinksFrame.every((line) => Bun.stringWidth(line) === 86)).toBe(true);
+  expect(emptyLinksFrame[0]).toContain("\x1b[90m╭");
+  expect(emptyLinksFrame[1]).toContain("\x1b[44m");
+  expect(emptyLinksFrame[1]).toContain("Sidebar actions  ·  1/1");
+  // Guidance is placed directly below the header on toolPendingBg, before the search row.
+  expect(emptyLinksFrame[2]).toContain("\x1b[40m");
+  expect(emptyLinksFrame[2]).toContain("See /tasks · No Agent links");
+  expect(emptyLinksFrame[3]).toContain("⌕ ");
+  expect(emptyLinksFrame[4]).toContain("\x1b[46m");
+  expect(emptyLinksFrame[4]).toContain("\x1b[36m› Background tasks\x1b[39m");
+  expect(emptyLinksFrame.at(-2)).toContain("\x1b[44m");
+  expect(emptyLinksFrame.at(-1)).toContain("\x1b[90m╰");
+  // Shutdown while another overlay is on top must hide only /actions without touching the top overlay.
+  const other = popup.focusOtherOverlay();
+  events.emit("session_shutdown");
+  await closed;
+  expect(popup.stack).toEqual([other]);
+
+  // Re-open with control-char agent label, filter, select, and verify tiny-terminal fallback.
+  entries = [{ label: "worker\x1b[31m\nalpha", run: runAgent }];
+  const popup2 = host({ width: 120, rows: 20, theme: paletteTheme() });
+  const closed2 = commands.get("actions").handler("", popup2.ctx);
+  await Promise.resolve();
+  expect(popup2.frame()[1]).toContain("Sidebar actions · 1 Agents  ·  2/2");
+  popup2.type("alpha");
+  const filtered = popup2.frame();
+  expect(filtered[1]).toContain("1/2");
+  expect(filtered[3]).toContain("\x1b[46m");
+  expect(filtered[3]).toContain("\x1b[36m› Agent · worker alpha\x1b[39m");
+  popup2.resize({ columns: 14, rows: 10 });
+  expect(popup2.frame()).toEqual(["Esc close"]);
+  popup2.type(keys.enter);
+  await closed2;
+  expect(runAgent).toHaveBeenCalledTimes(1);
+});
+
+test("/background aligns 86-col width cap, selected accent, detail palette, and tiny-terminal guard", async () => {
+  const current = source([
+    job("a", "Alpha task", ["Alpha detail"]),
+    { key: "Monitor:m1", id: "m1", role: "Monitor", state: "Paused", title: "Watch log", details: ["Events fired: 1"] },
+  ]);
+  const popup = host({ width: 120, rows: 20, theme: paletteTheme() });
+  const closed = current.bg.open(popup.ctx);
+  await Promise.resolve();
+  const list = popup.frame();
+  expect(list.every((line) => Bun.stringWidth(line) === 86)).toBe(true);
+  expect(list[0]).toContain("\x1b[90m╭");
+  expect(list[1]).toContain("\x1b[44m");
+  expect(list[2]).toContain("\x1b[46m");
+  expect(list[2]).toContain("\x1b[36m› \x1b[39m");
+  expect(list[2]).toContain("\x1b[36mAlpha task\x1b[39m");
+  expect(list[3]).toContain("\x1b[40m");
+  popup.type(keys.enter);
+  const detail = popup.frame();
+  expect(detail.every((line) => Bun.stringWidth(line) === 86)).toBe(true);
+  expect(detail[1]).toContain("Details · Alpha task");
+  expect(detail[2]).toContain("\x1b[40m");
+  expect(detail[3]).toContain("\x1b[92mShell\x1b[39m");
+  expect(detail[4]).toContain("\x1b[92mID: a\x1b[39m");
+  popup.resize({ columns: 14, rows: 10 });
+  expect(popup.frame()).toEqual(["Esc back"]);
+  popup.type(keys.escape);
+  popup.type(keys.escape);
+  await closed;
 });

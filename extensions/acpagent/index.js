@@ -7,11 +7,26 @@ import { CommandError, machineCommand, requireFields } from "../shared/command.j
 import {
   agentModels,
   catalogueModels,
+  discoverToolModels,
   listAgents,
   probeAgent,
   setAgentEnabled,
   setAgentModel,
 } from "./agents.js";
+
+const MAX_TOOL_TEXT_CHARS = 8000;
+
+export const acpModelsSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    backend: {
+      type: "string",
+      minLength: 1,
+      description: "Optional ACP external role (e.g. external-codex) or backend name (e.g. codex) to filter discovery.",
+    },
+  },
+};
 
 const stagedScopeNote = "仅保存至 ACP manifest（独立于原生 OMO 配置中的角色注册）；下一个 staged 运行时 / 重启 OMO 后生效。";
 
@@ -56,6 +71,108 @@ async function confirmSaveModel(ctx, role, currentModel, nextModel) {
     "info",
   );
   return true;
+}
+
+function nonSelectableSummary(roleEntry, model) {
+  switch (model.reason) {
+    case "override_unsupported":
+      return "仅只读通告（不支持模型覆盖）";
+    case "non_portable_model_id":
+      return "不可派发（模型 ID 不可移植）";
+    case "backend_disabled":
+      return "不可派发（后端已禁用）";
+    default:
+      return `不可派发（状态：${roleEntry.status}）`;
+  }
+}
+
+async function browseCatalogueModels(ctx, picker, isActive) {
+  const { agents } = listAgents(ctx);
+  const disabledCount = agents.filter((agent) => !agent.enabled).length;
+  ctx.ui.notify("正在探测已启用 ACP 后端的模型列表（不发模型请求）…", "info");
+  const catalogue = await catalogueModels(ctx);
+  if (!isActive()) return;
+  if (!catalogue.roles.length) {
+    ctx.ui.notify(
+      disabledCount
+        ? "没有已启用的 ACP 后端（已禁用后端不会出现在跨后端模型列表中）。"
+        : "清单里还没有已启用的 ACP 后端。",
+      "warning",
+    );
+    return;
+  }
+
+  const items = [];
+  const entriesByValue = new Map();
+  const reserveValue = (candidate) => {
+    let key = candidate;
+    let index = 1;
+    while (entriesByValue.has(key)) key = `${candidate}#${index++}`;
+    return key;
+  };
+
+  for (const roleEntry of catalogue.roles) {
+    if (roleEntry.models.length > 0) {
+      roleEntry.models.forEach((model, idx) => {
+        const refOrId = model.ref ?? `${roleEntry.role} / ${model.id ?? "无效模型ID"}`;
+        const displayName = model.label && model.label !== model.id ? ` · ${model.label}` : "";
+        const stateTag = model.selectable
+          ? (model.id === roleEntry.selected ? "可单次派发 · 当前选中" : "可单次派发")
+          : nonSelectableSummary(roleEntry, model);
+        const value = reserveValue(model.ref ?? `unportable:${roleEntry.role}:${idx}`);
+        entriesByValue.set(value, { kind: "model", roleEntry, model, stateTag });
+        items.push({
+          value,
+          label: `${refOrId}${displayName}  ·  ${stateTag}（${roleEntry.backend}）`,
+        });
+      });
+    } else {
+      const detail = roleEntry.status === "ready"
+        ? "无已通告模型（ready）"
+        : `探测失败 / 无可用模型（${roleEntry.status}${roleEntry.auth === "required"
+          ? " · 需要认证"
+          : (roleEntry.errorCode ?? roleEntry.error)
+            ? ` · ${roleEntry.errorCode ?? roleEntry.error}`
+            : ""}）`;
+      const value = reserveValue(`backend:${roleEntry.role}`);
+      entriesByValue.set(value, { kind: "backend", roleEntry, detail });
+      items.push({
+        value,
+        label: `${roleEntry.role}  ·  ${detail}`,
+      });
+    }
+  }
+
+  const details = [
+    "展示已启用 ACP 后端的通告模型与精确派发引用（acp:<external-role>/<model-id>）；不发送模型请求，不注册到全局 /model。",
+    "「可单次派发」需后端 ready、支持模型覆盖且 ID 可移植（无需 managedModels）；「仅只读通告」与无模型/失败后端也会列出。",
+    ...(disabledCount ? [`已跳过 ${disabledCount} 个已禁用后端（可在主列表查看或启用）。`] : []),
+  ];
+
+  const chosen = await picker.pickList(ctx.ui, {
+    title: "模型列表",
+    search: true,
+    details,
+    items,
+  });
+  if (chosen === undefined || !isActive()) return;
+  const entry = entriesByValue.get(chosen);
+  if (!entry) return;
+  if (entry.kind === "backend") {
+    ctx.ui.notify(`${entry.roleEntry.role}：${entry.detail}`, "warning");
+    return;
+  }
+  if (entry.model.selectable && entry.model.ref) {
+    ctx.ui.notify(
+      `单次派发模型引用：${entry.model.ref}（用于 Task/DAG 的 model 参数；不会写入全局 /model 或 manifest）`,
+      "info",
+    );
+    return;
+  }
+  ctx.ui.notify(
+    `不可单次派发：${entry.model.ref ?? entry.model.id ?? entry.roleEntry.role}（${entry.stateTag}）`,
+    "warning",
+  );
 }
 
 async function browseAdvertisedModels(ctx, picker, agent, probe) {
@@ -245,13 +362,20 @@ function createHandler(isActive) {
           title: "ACP 模型与后端",
           details: [
             "管理 manifest 中的 ACP 后端开关、直接角色默认模型与健康探测（独立于原生 OMO 配置中的角色注册）。",
-            "保存的开关与默认模型将在下一个 staged 运行时 / 重启 OMO 后生效。",
+            "保存的开关与默认模型将在下一个 staged 运行时 / 重启 OMO 后生效；也可打开「模型列表」跨后端搜索可用模型。",
           ],
-          items: agents.map((value) => ({ label: agentLabel(value), value })),
+          items: [
+            { value: "all_models", label: "模型列表  ·  跨后端搜索已启用 ACP 后端的可用模型（不发模型请求）" },
+            ...agents.map((value) => ({ label: agentLabel(value), value })),
+          ],
           search: true,
         });
         if (!chosen || !isActive()) return;
-        await manageRole(ctx, picker, chosen.role, isActive);
+        if (chosen === "all_models") {
+          await browseCatalogueModels(ctx, picker, isActive);
+        } else {
+          await manageRole(ctx, picker, chosen.role, isActive);
+        }
       }
     } catch (error) {
       if (isActive()) {
@@ -259,6 +383,63 @@ function createHandler(isActive) {
       }
     }
   };
+}
+
+function formatToolCatalogue(result) {
+  if (!result.roles.length) {
+    return "No enabled ACP backends are configured in the manifest.";
+  }
+  const lines = [
+    "ACP dispatch model refs use `model: \"acp:<external-role>/<exact-model-id>\"` on Task/DAG nodes only (not added to global /model).",
+  ];
+  for (const role of result.roles) {
+    if (!role.enabled) {
+      lines.push(`${role.role} (backend: ${role.backend}) · disabled (fail-closed; not selectable for dispatch)`);
+      continue;
+    }
+    const overrideState = role.supportsModelOverride ? "override: supported" : "override: read-only";
+    const extras = [];
+    if (role.status !== "ready") extras.push(`auth: ${role.auth}`);
+    if (role.errorCode || role.error) extras.push(`error: ${role.errorCode ?? role.error}`);
+    if (role.selected) extras.push(`selected: ${role.selected}`);
+    lines.push(`${role.role} (backend: ${role.backend}) · ${role.status} · ${overrideState}${extras.length ? ` · ${extras.join(" · ")}` : ""}`);
+    if (!role.models.length) {
+      lines.push("  - models: none");
+      continue;
+    }
+    for (const model of role.models) {
+      const refText = model.ref ?? `${model.id ?? "invalid"} [non-portable]`;
+      const nameText = model.label && model.label !== model.id ? ` (${model.label})` : "";
+      const tag = model.selectable
+        ? `[selectable${model.id === role.selected ? ", selected" : ""}]`
+        : `[read-only: ${model.reason ?? "not_selectable"}]`;
+      lines.push(`  - ${refText}${nameText} ${tag}`);
+    }
+    if (role.modelsTruncated) {
+      lines.push(`  - truncated: showing ${role.models.length} of ${role.totalModels} models (pass backend filter to narrow)`);
+    }
+  }
+  if (result.truncated) {
+    lines.push("Note: catalogue output was bounded; pass `backend` to inspect a single backend.");
+  }
+  const full = lines.join("\n");
+  if (full.length <= MAX_TOOL_TEXT_CHARS) return full;
+  const suffix = "\n... (output bounded; pass `backend` filter to narrow)";
+  return full.slice(0, MAX_TOOL_TEXT_CHARS - suffix.length) + suffix;
+}
+
+function validateToolInput(input) {
+  if (input === undefined) return {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new CommandError("invalid_arguments", "acp_models expects an object with an optional backend string.");
+  }
+  requireFields(input, ["backend"]);
+  if (input.backend === undefined) return {};
+  if (typeof input.backend !== "string" || !input.backend || input.backend.trim() !== input.backend ||
+      /[\s\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(input.backend)) {
+    throw new CommandError("invalid_arguments", "backend must be a non-empty ACP role or backend name without whitespace.");
+  }
+  return { backend: input.backend };
 }
 
 export default function acpModel(pi) {
@@ -270,4 +451,30 @@ export default function acpModel(pi) {
     description: "管理 ACP 后端与模型：开关、默认模型、可搜索模型目录与健康探测",
     handler: createHandler(isActive),
   });
+
+  if (typeof pi.registerTool === "function") {
+    pi.registerTool({
+      name: "acp_models",
+      label: "ACP models",
+      description: "Read-only discovery of enabled ACP backends and exact acp:<external-role>/<exact-model-id> dispatch refs for Task/DAG model selection (without sending model prompts or adding to /model).",
+      runs: "brain",
+      parameters: acpModelsSchema,
+      async execute(_id, input, signal, _update, ctx) {
+        try {
+          const { backend } = validateToolInput(input);
+          const toolCtx = { cwd: ctx?.cwd ?? process.cwd(), sessionEnv: ctx?.sessionEnv };
+          const result = await discoverToolModels(toolCtx, { backend, signal });
+          return {
+            content: [{ type: "text", text: formatToolCatalogue(result) }],
+            details: { scope: "task_and_dag_dispatch_only", roles: result.roles, truncated: result.truncated },
+          };
+        } catch (error) {
+          const message = error instanceof CommandError
+            ? error.message
+            : "ACP model discovery could not complete.";
+          return { isError: true, content: [{ type: "text", text: message }] };
+        }
+      },
+    });
+  }
 }

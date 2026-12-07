@@ -31,12 +31,12 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 
 | 扩展 | 能做什么 |
 | --- | --- |
-| `acp-model` | 浏览后端公布的 ACP 模型、设置直接角色默认模型、启停后端，以及执行预检或确认后实跑。 |
+| `acp-model` | 通过首屏可搜索「模型列表」跨后端浏览 ACP 模型、提供只读发现工具 `acp_models`、设置直接角色默认模型、启停后端，以及执行预检或确认后实跑。 |
 | `agent-detail-style` | 点开 **AGENTS** 行，在固定大小的弹窗里滚动；长回复和工具组可以分别折叠。 |
 | `sidebar-density` | 压缩工具和 TODO 行，显示最多八个 **AGENTS**；从 **BACKGROUND** 看后台命令和监控。 |
 | `subagent-model` | 用 `/subagent-model` 修改原生路由，管理各原生角色/分类的 ACP 绑定及已托管的外部角色默认模型。 |
 | `auto-compact` | 用 `/auto-compact` 看上下文占用，为每个模型设置何时开始压缩。 |
-| `planning-guide` | 用 `/mode` 在当前会话切换 OmO、Standard 和 Bot；在 OmO 模式下注入规划指引。 |
+| `planning-guide` | 用 `/mode` 即时切换 OmO、Standard 和 Bot，或查看[四种受限启动模式](docs/interfaces.md#restricted-session-modes)。 |
 | `prompts` | 用 `/prompts` 管理自建提示词并设置注入时机。 |
 | `herdr-status` | 在 Herdr 里用已安装的 `sakura-nocturne`，不改全局主题。 |
 
@@ -66,7 +66,7 @@ OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overl
 使用 `/acp-model` 与 `/subagent-model` 时的关键边界：
 
 - **manifest 后端开关与原生角色注册相互独立：** `/acp-model` 的启用/禁用只写入 ACP manifest 的 `disabledBackends`，不会修改原生 OmO 配置（`omo.json`）中的角色注册。被禁用的后端仍保持注册，直接外部角色以及绑定到该后端的原生角色/分类会直接 fail-closed，而不会回退到原生模型路由；`/subagent-model` 禁止新建指向已禁用后端的绑定，但仍允许查看或清除已有绑定。
-- **直接角色默认模型与按角色/分类显式绑定相互独立：** `/acp-model` 设置的是直接外部角色（`external-*`）的默认模型（`managedModels`）；原生角色和分类的显式 ACP 绑定（`roleBindings` / `categoryBindings`）单独在 `/subagent-model` 中管理。
+- **直接角色默认模型、显式绑定与单次派发覆盖相互独立：** `/acp-model` 设置的是直接外部角色（`external-*`）的默认模型（`managedModels`）；原生角色和分类的显式 ACP 绑定（`roleBindings` / `categoryBindings`）单独在 `/subagent-model` 中管理。要在单次 Task 或 DAG 节点上为 ACP 路由目标（直接外部角色、已绑定原生角色或已绑定原生分类）临时指定模型，可传入 `model: "acp:<external-role>/<exact-model-id>"`（可通过 `/acp-model`「模型列表」、`action: "models"` 或只读工具 `acp_models` 查询精确引用）；它保留模型 ID 中的斜杠、切换不同模型时自动丢弃原绑定的 Thinking、不改动默认配置、不写入 manifest 也不注册进 `/model`，并在后端禁用、未绑定、适配器不支持或未确认时在发送 prompt 前 fail-closed。示例与错误说明见[单次 ACP 模型派发](docs/interfaces.md#one-shot-acp-model-dispatch-task-and-dag)。
 - **仅限已通告模型与管理范围：** 发现和选择仅覆盖各适配器在预检中当前实际通告的模型 ID，而不是供应商的全部模型。ACP 模型管理不会把模型注册进 OmO 的启动/原生模型注册表，也不会修改主会话的默认模型。
 - **预检与确认后实跑：** 列出后端、发现模型和默认健康检查不会发送模型请求。只有显式确认验证（RPC/CLI 同时传 `verify: true` 与 `confirm: true`，或在 TUI 中确认）才会发送一次模型请求，可能产生费用。
 - **需要重启生效：** 保存到 manifest 的修改（`set`、`enable`、`disable` 及 ACP 绑定）只在下一个新启动的 staged OmO 运行时生效（需重启 OmO）。
