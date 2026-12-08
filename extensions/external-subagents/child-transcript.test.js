@@ -220,7 +220,7 @@ async function nativeTaskFixture({ backend = "generic", resultText = "raw-payloa
   }
   async function record() {
     const dir = join(state, "tasks");
-    const records = await readdir(dir);
+    const records = (await readdir(dir)).filter((name) => name.endsWith(".json"));
     expect(records).toHaveLength(1);
     return JSON.parse(await readFile(join(dir, records[0]), "utf8"));
   }
