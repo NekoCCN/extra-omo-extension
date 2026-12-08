@@ -43,7 +43,7 @@ export const workflowSchema = {
     definition: {
       type: "object",
       additionalProperties: true,
-      description: "The native workflow definition: key, name, and nodes with id, subagent_type or category, and prompt. For an ACP-routed node, use acp_models to find an exact acp:<external-role>/<model-id> ref and pass it as the node's model for this dispatch.",
+      description: "The native workflow definition: key, name, and nodes with id, subagent_type or category, and prompt. Omit node model by default to use configured routing. Only override an ACP model if the user explicitly requests it.",
     },
   },
 };

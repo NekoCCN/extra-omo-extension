@@ -364,10 +364,11 @@ similarly shows `Override: supported | read-only` and tags each entry as
 ### Read-only discovery tool: `acp_models`
 
 When loaded in OmO, the `acp-model` extension also registers a read-only
-model-facing tool named `acp_models` (`runs: "brain"`). It lets the dispatching
-agent discover exact `acp:<external-role>/<exact-model-id>` references before
-calling `task` or `workflow`, without sending any model prompt and without
-adding ACP models to `/model`.
+model-facing tool named `acp_models` (`runs: "brain"`). Use it only when the
+user explicitly asks to inspect ACP models or select an ACP model for a
+dispatch. Routine Task and DAG calls use saved routing without a catalogue
+lookup, including for targets with an existing ACP binding. The tool does not
+send model prompts or add ACP models to `/model`.
 
 Parameters (`additionalProperties: false`):
 

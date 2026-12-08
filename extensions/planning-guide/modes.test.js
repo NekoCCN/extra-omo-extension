@@ -221,6 +221,13 @@ test("Bot narrows the parent tool set to the dispatch desk and restores it on mo
   expect(session.activeTools()).toEqual([...full, "custom_inspector"]);
 });
 
+test("Bot workflow advertises configured routing without suggesting ACP discovery", async () => {
+  const session = await bot();
+  const { description } = session.tools.get("run_workflow").parameters.properties.definition;
+  expect(description).toMatch(/omit.*model.*by default/i);
+  expect(description).not.toContain("acp_models");
+});
+
 test.each(["delivery", "extension"])("a background %s can report but cannot start or inspect work", async (trigger) => {
   const session = await bot();
   session.prompt({ trigger });

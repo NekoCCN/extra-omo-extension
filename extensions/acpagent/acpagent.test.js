@@ -669,6 +669,8 @@ test("registers read-only acp_models tool for Task/DAG discovery without model p
   try {
     const tool = h.tools.get("acp_models");
     expect(tool).toBeDefined();
+    expect(tool.description).toMatch(/only when the user explicitly/i);
+    expect(tool.description).toMatch(/not .*routine .*dispatch/i);
     expect(tool.runs).toBe("brain");
     expect(tool.parameters).toMatchObject({
       type: "object",

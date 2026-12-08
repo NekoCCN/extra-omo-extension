@@ -172,7 +172,9 @@ function patch(source) {
     'function G5(e){let{item:t,result:n}=e;return{..."category"===t.kind?{category:t.category}:{agentType:t.subagentType},...void 0===n.resolved_model?{}:{resolvedModel:n.resolved_model},...void 0===n.effective_model?{}:{effectiveModel:n.effective_model},');
   // Allow explicit acp:<backend>/<model-id> overrides only on ACP-routed targets,
   // and preserve model across DAG route persistence, fingerprinting, and recovery.
-  const acpModelHelp = "For an ACP-routed role or category, use acp_models to discover exact acp:<external-role>/<model-id> refs and pass one as model for this dispatch only.";
+  const acpModelHelp = "Use saved routing by default. Only override an ACP model if the user explicitly requests it, using an exact acp:<external-role>/<model-id> ref on an ACP-routed target.";
+  result = replaceOnce(result, "Each node targets EITHER category OR subagent_type, never both; model is an explicit override valid only alongside subagent_type.",
+    `Each node targets EITHER category OR subagent_type, never both. Omit node model by default. An ordinary model override is only valid alongside subagent_type. ${acpModelHelp}`);
   result = replaceOnce(result, "NEVER combine model with category: a category-routed task always takes its model from omo.json (categories.<name>.models), so passing both fails with invalid_arguments.",
     `Ordinary category-routed tasks take their model from omo.json; do not pass an ordinary model alongside category. ${acpModelHelp}`);
   for (const description of [
