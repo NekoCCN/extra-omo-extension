@@ -40,13 +40,21 @@ async function loadNativeProbe() {
       EX as createCancelControls, zre as stopRunChildren, j4 as teardownHandle,
       z8 as validateTarget, cle as validateDagNodes, fle as toDagDefinition,
       vre as toDagRoute, tie as canonicalDagNode, Qoe as dagDispatchSpec, tae as dagRecoverySpec,
-      q5 as batchItemDetail };
+      q5 as batchItemDetail, vle as workflowHelp };
     export async function loadProgressDisplay() {
       PF().module ??= await import("@earendil-works/pi-tui");
     }
   `);
   return { bundle, ...(await import(pathToFileURL(probe).href)) };
 }
+
+baselineTest("staged Task and DAG help default to configured routes, not ACP discovery", async () => {
+  const { bundle, workflowHelp } = await nativeProbe();
+  expect(workflowHelp).toMatch(/omit.*model.*by default/i);
+  expect(workflowHelp).not.toContain("acp_models");
+  expect(bundle).not.toContain("use acp_models to discover");
+  expect(bundle).toContain("Only override an ACP model if the user explicitly requests it");
+});
 
 baselineTest("staging copies the pinned package without modifying or hard-linking its task plugin", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-overlay-"));

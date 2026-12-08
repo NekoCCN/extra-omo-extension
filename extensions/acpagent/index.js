@@ -456,7 +456,7 @@ export default function acpModel(pi) {
     pi.registerTool({
       name: "acp_models",
       label: "ACP models",
-      description: "Read-only discovery of enabled ACP backends and exact acp:<external-role>/<exact-model-id> dispatch refs for Task/DAG model selection (without sending model prompts or adding to /model).",
+      description: "Read-only ACP model catalogue. Use only when the user explicitly asks to inspect ACP models or select an ACP model for this dispatch. Do not call for routine Task or DAG dispatch, even for a role with a saved ACP binding. Does not send model prompts or add models to /model.",
       runs: "brain",
       parameters: acpModelsSchema,
       async execute(_id, input, signal, _update, ctx) {
