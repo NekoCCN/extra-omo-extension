@@ -21,6 +21,15 @@ test("creating a route cannot overwrite a __proto__ key in any profile", () => {
   expect(() => createRoute(source, "categories", "__proto__", {})).toThrow();
 });
 
+test("creating a category treats both retired deep names as the native deep route", () => {
+  for (const alias of ["deep-low", "deep-high"]) {
+    const legacy = JSON.stringify({ "[native]": { categories: { [alias]: {} } } });
+    const canonical = '{"[native]":{"categories":{"deep":{}}}}';
+    expect(() => createRoute(legacy, "categories", "deep", {})).toThrow("already exists");
+    expect(() => createRoute(canonical, "categories", alias, {})).toThrow("already exists");
+  }
+});
+
 test("changing the primary keeps the other rungs, per-model tuning and unrelated JSONC", () => {
   const source = `// User configuration
 {
@@ -99,9 +108,12 @@ test.each([false, true])("writes an active profile's route in place (global role
   });
 });
 
-test.each([{}, { models: ["one/default"] }])("does not pin a default for the parent-model role (%j)", (role) => {
+test.each([{}, { models: ["one/default"] }])("pins a custom technical-lead model and Thinking while retaining fallbacks (%j)", (role) => {
   const source = JSON.stringify({ "[native]": { agents: { "technical-lead": role } } });
-  expect(() => selectPrimary(source, "agents", "technical-lead", "two/new")).toThrow(/父会话/u);
+  const selected = selectPrimary(source, "agents", "technical-lead", "two/new");
+  const out = setRouteField(selected, "agents", "technical-lead", "reasoning", "high", undefined, "two/new");
+  const primary = { model: "two/new", reasoning: "high" };
+  expect(parse(out)["[native]"].agents["technical-lead"]).toEqual(role.models ? { models: [primary, ...role.models] } : primary);
 });
 
 test("Thinking edits the active model's rung without changing model order, distribution or description", () => {
@@ -116,7 +128,7 @@ test("Thinking edits the active model's rung without changing model order, distr
   });
 });
 
-test("editing the inherited role description does not create a model or effort", () => {
+test("editing a custom role description does not create a model or effort", () => {
   const source = '{"[native]":{"agents":{"technical-lead":{"prompt":"Keep me"}}}}';
   const out = setRouteField(source, "agents", "technical-lead", "description", "Lead");
   expect(parse(out)["[native]"].agents["technical-lead"]).toEqual({ prompt: "Keep me", description: "Lead" });

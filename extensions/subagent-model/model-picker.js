@@ -3,11 +3,11 @@ import { Input, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi
 
 const clean = (text) => stripVTControlCharacters(text).replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
 
-export function pickRouteAction(ui, route, details, followsParent, hasAcpBackends = false) {
+export function pickRouteAction(ui, route, details, hasAcpBackends = false) {
   const choices = [
-    { id: "model", label: "改模型", enabled: !followsParent },
+    { id: "model", label: "改模型", enabled: true },
     { id: "reasoning", label: route.acpBinding ? "只改原生 Thinking（清除 ACP 绑定后用）" : "只改 Thinking",
-      enabled: !followsParent && !!route.primary },
+      enabled: !!route.primary },
     { id: "description", label: "改描述", enabled: true },
     ...(hasAcpBackends || route.acpBinding
       ? [{ id: "acpBinding", label: route.acpBinding ? "管理 ACP 绑定 / ACP Thinking" : "管理 ACP 绑定", enabled: true }] : []),
@@ -32,18 +32,18 @@ export function pickRouteAction(ui, route, details, followsParent, hasAcpBackend
           ...(bound ? [
             `ACP 模型：${bound.backend} · ${bound.model ?? "适配器默认"}（重开 OMO 后生效）`,
             `ACP Thinking（已保存）：${bound.reasoning ?? "适配器默认"}`,
-            `原生模型（清除绑定后用）：${followsParent ? "跟随父会话" : route.primary ?? "未解析"}`,
-            `原生 Thinking（清除绑定后用）：${followsParent ? "不固定" : details.reasoning ?? "使用默认值"}`,
+            `原生模型（清除绑定后用）：${route.primary ?? "未解析"}`,
+            `原生 Thinking（清除绑定后用）：${details.reasoning ?? "使用默认值"}`,
           ] : [
-            `模型：${followsParent ? "跟随父会话" : route.primary ?? "未解析"}`,
-            `Thinking：${followsParent ? "不固定" : details.reasoning ?? "使用默认值"}`,
+            `模型：${route.primary ?? "未解析"}`,
+            `Thinking：${details.reasoning ?? "使用默认值"}`,
           ]),
           ...((hasAcpBackends || route.acpBinding) && !bound ? ["ACP：未绑定"] : []),
           theme.fg("muted", `配置描述${maxOffset ? ` · ${offset + 1}/${rows.length}` : ""}`),
           ...rows.slice(offset, offset + shown).map((line) => `  ${line}`),
           "",
-          ...choices.map(({ id, label, enabled }, index) => {
-            const text = `${index + 1}. ${label}${enabled ? "" : id === "reasoning" && !followsParent ? "（模型未解析）" : "（跟随父会话）"}`;
+          ...choices.map(({ label, enabled }, index) => {
+            const text = `${index + 1}. ${label}${enabled ? "" : "（模型未解析）"}`;
             return index === selected ? theme.fg("accent", `→ ${text}`) : `  ${text}`;
           }),
           theme.fg("dim", `↑↓ / 1–${choices.length} 选择 · Enter 确认 · PgUp/PgDn 翻描述 · Esc 返回`),

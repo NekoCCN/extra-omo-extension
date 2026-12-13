@@ -281,6 +281,15 @@ test("agent-attributed input still receives the Bot guidance, not the omo overla
   expect(agentPrompt.systemPrompt).not.toContain("OMO planning checkpoint");
 });
 
+test("Bot guidance omits retired roles while preserving standing light-work bounds", async () => {
+  const session = await bot();
+  const { systemPrompt } = session.prompt();
+  expect(systemPrompt).toContain("astra-reviewer and story-creator may be auto-dispatched only for light, bounded work");
+  for (const retired of ["quick-scan", "delivery-worker", "technical-writing", "escalation", "complex-image-reader", "technical-lead"]) {
+    expect(systemPrompt).not.toContain(retired);
+  }
+});
+
 test("only root Bot gates native workspace writes and shell calls while retaining artifact reads and status", async () => {
   const root = await bot();
   const child = host({ spawnedBy: { parentSessionId: "root" }, entries: root.entries });

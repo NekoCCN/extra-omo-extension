@@ -1,7 +1,7 @@
 import { CommandError, requireFields } from "../shared/command.js";
 import { describeExternal, getExternalBindings, isExternalEnabled, probeExternal, probeRoleBinding, setExternalModel, setNativeBinding } from "../external-subagents/external-models.js";
 import { canonicalRouteName, createRoute, readRouteConfig, readTaskConfig } from "./config.js";
-import { availableModels, detailsFor, editFor, followsParent, readRoutes, readUserConfig, saveConfig, sections } from "./routes.js";
+import { availableModels, detailsFor, editFor, readRoutes, readUserConfig, saveConfig, sections } from "./routes.js";
 
 export async function listRoutes(ctx, bindings, kind) {
   const external = kind === "native" ? [] : Object.keys(bindings.roles).sort().map((name) => describeExternal(bindings, name));
@@ -10,11 +10,8 @@ export async function listRoutes(ctx, bindings, kind) {
   ).map((route) => {
     const map = route.section === "agents" ? bindings.roleBindings : bindings.categoryBindings ?? {};
     const acpBinding = Object.hasOwn(map, route.name) ? map[route.name] : undefined;
-    const nativeFollowsParent = followsParent(route);
-    return { ...route,
-      ...(acpBinding ? { acpBinding, acpBackendEnabled: isExternalEnabled(bindings, acpBinding.backend) } : {}),
-      followsParent: nativeFollowsParent && !acpBinding,
-      ...(nativeFollowsParent && acpBinding ? { nativeFollowsParent: true } : {}) };
+    return { ...route, followsParent: false,
+      ...(acpBinding ? { acpBinding, acpBackendEnabled: isExternalEnabled(bindings, acpBinding.backend) } : {}) };
   });
   if (kind !== "external") {
     for (const section of sections) {
@@ -43,12 +40,6 @@ function bindingProblem(route, config) {
   }
   if (configured.tools !== undefined || configured.disallowed_tools !== undefined) return "ACP cannot enforce native tool restrictions.";
   if (configured.permission !== undefined) return "ACP cannot enforce native permissions.";
-}
-
-function presented(route, config) {
-  const nativeFollowsParent = followsParent(route);
-  return { ...route, followsParent: nativeFollowsParent && !route.acpBinding,
-    ...(nativeFollowsParent && route.acpBinding ? { nativeFollowsParent: true } : {}), ...detailsFor(route, config) };
 }
 
 export async function manageRoutes(ctx, input) {
@@ -110,7 +101,7 @@ export async function manageRoutes(ctx, input) {
   const config = await readUserConfig();
   if (action === "show") {
     const problem = bindingProblem(route, config);
-    return { ...presented(route, config), ...(problem ? { acpIncompatibility: problem } : {}) };
+    return { ...route, ...detailsFor(route, config), ...(problem ? { acpIncompatibility: problem } : {}) };
   }
   if (action === "probe" || field === "acpBinding") {
     if (section === "categories" && !Object.hasOwn(bindings, "categoryBindings")) {

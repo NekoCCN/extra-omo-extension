@@ -7,7 +7,7 @@ const legacyNames = {
     "omo-senpi-gate-reviewer": "omo-native-gate-reviewer",
     "omo-senpi-qa-executor": "omo-native-qa-executor",
   },
-  categories: { deep: "deep-low" },
+  categories: { "deep-low": "deep", "deep-high": "deep" },
 };
 export const canonicalRouteName = (section, name) =>
   Object.hasOwn(legacyNames[section], name) ? legacyNames[section][name] : name;
@@ -115,16 +115,9 @@ function routeEditor(source, section, name, profile) {
   };
 }
 
-function protectInheritedModel(section, name) {
-  if (section === "agents" && name === "technical-lead") {
-    throw new TypeError("technical-lead 跟随父会话模型；不能在菜单里设置固定模型或 Thinking。");
-  }
-}
-
 const modelId = (entry) => typeof entry === "string" ? entry : entry?.model;
 
 export function setRouteField(source, section, name, field, value, profile, primary) {
-  if (field === "reasoning") protectInheritedModel(section, name);
   const edit = routeEditor(source, section, name, profile);
   if (field === "reasoning") {
     const localChain = edit.node(["models"]);
@@ -156,7 +149,6 @@ export function setRouteField(source, section, name, field, value, profile, prim
 }
 
 export function selectPrimary(source, section, name, model, reasoning, profile) {
-  protectInheritedModel(section, name);
   const edit = routeEditor(source, section, name, profile);
   const { set } = edit;
   const localChain = edit.node(["models"]);

@@ -9,7 +9,6 @@ import { readRoute, selectPrimary, setRouteField } from "./config.js";
 
 const exec = promisify(execFile);
 export const sections = ["agents", "categories"];
-export const followsParent = (route) => route.section === "agents" && route.name === "technical-lead";
 export const availableModels = async (ctx) =>
   new Map((await ctx.modelRegistry.getAvailable()).map((model) => [`${model.provider}/${model.id}`, model]));
 
@@ -81,9 +80,6 @@ export async function thinkingLevels(ctx, route) {
 export async function editFor(ctx, route, config, { field, value }) {
   const { section, name, profile, primary } = route;
   if (route.status === "disabled") throw new CommandError("route_disabled", "该路由已禁用。");
-  if (followsParent(route) && field !== "description") {
-    throw new CommandError("inherits_parent", "该角色跟随父会话模型，不接受固定模型或 Thinking。");
-  }
   const details = detailsFor(route, config);
   switch (field) {
     case "model": {

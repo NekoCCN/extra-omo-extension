@@ -26,7 +26,7 @@ test("native role action menu exposes the assigned backend under the original ro
   const action = await pickRouteAction(ui, {
     section: "agents", name: "delivery-worker", primary: "native/model",
     acpBinding: { backend: "external-test", model: "model-one" },
-  }, {}, false, true);
+  }, {}, true);
   expect(action).toBe("acpBinding");
   expect(rendered).toContain("delivery-worker");
   expect(rendered).toContain("external-test");
@@ -43,7 +43,7 @@ test("bound role detail shows ACP first with native settings marked for after cl
   await pickRouteAction(ui, {
     section: "agents", name: "delivery-worker", primary: "native/model",
     acpBinding: { backend: "external-test", model: "model-one", reasoning: "medium" },
-  }, { reasoning: "high" }, false, true);
+  }, { reasoning: "high" }, true);
   expect(rendered.indexOf("ACP \u6a21\u578b")).toBeLessThan(rendered.indexOf("\u539f\u751f\u6a21\u578b"));
   expect(rendered).toContain("external-test · model-one");
   expect(rendered).toContain("\u539f\u751f\u6a21\u578b\uff08\u6e05\u9664\u7ed1\u5b9a\u540e\u7528\uff09");
@@ -64,7 +64,7 @@ test("bound role detail with null model uses adapter default", async () => {
   await pickRouteAction(ui, {
     section: "agents", name: "delivery-worker", primary: "native/model",
     acpBinding: { backend: "external-test", model: null },
-  }, {}, false, true);
+  }, {}, true);
   expect(rendered).toContain("\u9002\u914d\u5668\u9ed8\u8ba4");
 });
 
@@ -78,11 +78,11 @@ test("native action menu hides ACP when no backends or binding exist", async () 
     view.handleInput("3");
     return result;
   } };
-  expect(await pickRouteAction(ui, { section: "agents", name: "worker", primary: "native/model" }, {}, false, false)).toBe("description");
+  expect(await pickRouteAction(ui, { section: "agents", name: "worker", primary: "native/model" }, {})).toBe("description");
   expect(rendered).not.toContain("4. ");
 });
 
-test("category and technical-lead menus can reach ACP without enabling native pins", async () => {
+test("category and custom technical-lead menus offer ACP alongside native settings", async () => {
   for (const route of [
     { section: "categories", name: "worker", primary: "native/model",
       acpBinding: { backend: "external-test", model: "model-one" } },
@@ -97,8 +97,8 @@ test("category and technical-lead menus can reach ACP without enabling native pi
       view.handleInput("4");
       return result;
     } };
-    expect(await pickRouteAction(ui, route, {}, route.name === "technical-lead", true)).toBe("acpBinding");
+    expect(await pickRouteAction(ui, route, {}, true)).toBe("acpBinding");
     if (route.section === "categories") expect(rendered).toContain("external-test · model-one");
-    else expect(rendered).toContain("（跟随父会话）");
+    else expect(rendered).toContain("模型：native/model");
   }
 });

@@ -69,15 +69,19 @@ test("native RPC reports saved Thinking and previews an exact candidate without 
     expect((await set({ ...binding, reasoning: null })).result.acpBinding).toEqual({ backend: "external-test", model: "model-one" });
   }));
 
-test("technical-lead without explicit config can bind and clear to parent fallback", () => fixture(async ({ run }) => {
+test("user-defined technical-lead supports native edits and ACP bind and clear", () => fixture(async ({ run }) => {
   const role = { ...target, name: "technical-lead" };
+  expect(await run({ action: "create", section: role.section, name: role.name, confirm: true })).toMatchObject({ result: { changed: true } });
+  for (const [field, value] of [["model", "native/model"], ["reasoning", "off"]]) {
+    expect(await run({ action: "set", ...role, field, value, confirm: true })).toMatchObject({ result: { changed: true } });
+  }
   expect((await run({ action: "set", ...role, field: "acpBinding",
     value: { backend: "external-test", model: null }, confirm: true })).result.changed).toBe(true);
   expect((await run({ action: "show", ...role })).result).toMatchObject({
-    followsParent: false, nativeFollowsParent: true, acpBinding: { backend: "external-test", model: null },
+    followsParent: false, acpBinding: { backend: "external-test", model: null },
   });
   expect((await run({ action: "set", ...role, field: "acpBinding", value: null, confirm: true })).result.changed).toBe(true);
-  expect((await run({ action: "show", ...role })).result.followsParent).toBe(true);
+  expect((await run({ action: "show", ...role })).result).toMatchObject({ primary: "native/model", reasoning: "off", followsParent: false });
 }));
 
 test("explicit category and same-name role independently probe, save, show, list and clear", () => fixture(async ({ run, manifest }) => {
@@ -352,6 +356,7 @@ test("subagent-model RPC exposes disabled backend state, rejects new disabled bi
     });
 
     const beforeReject = await readFile(manifest, "utf8");
+    await run({ action: "create", section: "agents", name: "technical-lead", confirm: true });
     const rejected = await run({
       action: "set", kind: "native", section: "agents", name: "technical-lead",
       field: "acpBinding", value: { backend: "external-disabled", model: null }, confirm: true,

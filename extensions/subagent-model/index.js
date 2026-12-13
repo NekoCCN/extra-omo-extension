@@ -2,7 +2,7 @@ import { CommandError, machineCommand } from "../shared/command.js";
 import { getExternalBindings, isExternalEnabled, probeExternal, setExternalModel } from "../external-subagents/external-models.js";
 import { listRoutes, manageRoutes } from "./management.js";
 import { pickList, pickModel, pickRouteAction } from "./model-picker.js";
-import { availableModels, detailsFor, editFor, followsParent, readRoutes, readUserConfig, saveConfig, thinkingLevels } from "./routes.js";
+import { availableModels, detailsFor, editFor, readRoutes, readUserConfig, saveConfig, thinkingLevels } from "./routes.js";
 
 const nativeModelChoices = async (ctx) => [...(await availableModels(ctx)).keys()].sort();
 const adapterDefault = "适配器默认";
@@ -13,13 +13,13 @@ function routeLabel(route) {
     return `ACP    ${route.name}  ·  ${state}  ·  ${route.managedModel ?? "适配器默认"}`;
   }
   const group = route.section === "agents" ? "角色" : "分类";
+  const native = route.primary ?? "未解析";
   if (route.acpBinding) {
-    const native = followsParent(route) ? "跟随父会话" : route.primary ?? "未解析";
     const { backend, model, reasoning } = route.acpBinding;
     const backendState = route.acpBackendEnabled === false ? " (已禁用)" : "";
     return `${group}   ${route.name}  ·  ACP ${backend}${backendState} / ${model ?? adapterDefault}${reasoning ? ` · Thinking ${reasoning}` : ""}  ·  原生 ${native}`;
   }
-  return `${group}   ${route.name}  ·  ${followsParent(route) ? "跟随父会话" : route.primary ?? "未解析"}`;
+  return `${group}   ${route.name}  ·  ${native}`;
 }
 
 async function pickAcpThinking(ctx, target, binding, afterModelChoice = false) {
@@ -175,7 +175,7 @@ async function editExternal(ctx, bindings, route) {
 async function chooseNativeEdit(ctx, route, details, args, bindings) {
   const hasEnabledAcp = Object.keys(bindings.roles).some((role) => isExternalEnabled(bindings, role));
   for (;;) {
-    const field = await pickRouteAction(ctx.ui, route, details, followsParent(route), hasEnabledAcp);
+    const field = await pickRouteAction(ctx.ui, route, details, hasEnabledAcp);
     if (!field) return;
     if (field === "acpBinding") return { field };
     if (field === "description") {

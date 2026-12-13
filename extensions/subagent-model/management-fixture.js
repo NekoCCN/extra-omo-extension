@@ -25,10 +25,10 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
     }));
     await writeFile(doctor, `const fs = require("node:fs");
       const cfg = JSON.parse(fs.readFileSync(process.env.HOME + "/.omo/omo.json", "utf8").replace(/^\\s*\\/\\/.*$/gm, ""));
-      const custom = section => Object.keys(cfg["[native]"]?.[section] ?? {}).map(name => ({name,status:"unavailable"}));
+      const custom = section => Object.entries(cfg["[native]"]?.[section] ?? {}).map(([name, route]) =>
+        ({name, primary: route.model, status: route.model ? "available" : "unavailable"}));
       console.log(JSON.stringify({agents:[
       {name:"delivery-worker",primary:"native/model",status:${JSON.stringify(status)}},
-      {name:"technical-lead",primary:"native/model",status:"available"},
       {name:"omo-native-code-reviewer",primary:"native/model",status:"available"},
       {name:"disabled-worker",primary:"native/model",status:"disabled"}, ...custom("agents")
     ],categories:[
@@ -66,7 +66,9 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
       ...(disabledBackends ? { disabledBackends } : {}),
     }));
     const run = async (input) => {
-      const code = `${oldRuntime ? `import {mock} from "bun:test";
+      const code = `import {mock} from "bun:test";
+        mock.module("@earendil-works/pi-ai", () => ({ getSupportedThinkingLevels: () => ["off", "high"] }));
+        ${oldRuntime ? `
         const actual = await import(${JSON.stringify(externalModels)});
         const getBindings = actual.getExternalBindings;
         mock.module(${JSON.stringify(externalModels)}, () => ({...actual,
@@ -134,7 +136,7 @@ export async function fixture(check, { agent = {}, category = {}, task, status =
             return options.items[0].value;
           },
           async pickModel(ui, models){picked.push(models); return undefined},
-          async pickRouteAction(_ui, route, _details, _followsParent, hasAcpBackends){
+        async pickRouteAction(_ui, route, _details, hasAcpBackends){
             routeActions.push({ name: route.name, hasAcpBackends, hasBinding: Boolean(route.acpBinding) });
             return actions++ === 0 ? mode.startsWith("acp-") ? "acpBinding" : "model" : undefined;
           }

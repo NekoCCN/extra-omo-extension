@@ -125,8 +125,8 @@ function subagents(result) {
         route.managedModel ?? "adapter default", route.managed ? "managed" : "read only")
       : line(route.section === "categories" ? "Category" : "Role", route.name,
         ...(route.acpBinding ? [binding(route), ...(route.acpBinding.reasoning ? [`Thinking ${route.acpBinding.reasoning}`] : []),
-          `native ${route.nativeFollowsParent ? "follows parent" : route.primary ?? "unresolved"}`, route.status, "next staged runtime"]
-          : [route.followsParent ? "follows parent" : route.primary ?? "unresolved", route.status])))
+          `native ${route.primary ?? "unresolved"}`, route.status, "next staged runtime"]
+          : [route.primary ?? "unresolved", route.status])))
       : [line("No matching routes.")];
   }
   if (result.health) {
@@ -165,11 +165,11 @@ function subagents(result) {
     ]
       : [...(result.acpBinding ? [field("Model", binding(result)),
           ...(result.acpBackendEnabled === false ? [field("ACP backend", "disabled")] : []),
-          field("Native model (after clearing)", result.nativeFollowsParent || result.followsParent ? "follows parent" : result.primary),
+          field("Native model (after clearing)", result.primary),
           result.acpBinding.reasoning ? savedThinking(result.acpBinding) : field("Thinking", "n/a (bound to ACP)"),
           ...(result.reasoning ? [field("Native thinking (after clearing)", result.reasoning)] : []),
           field("Scope", "next staged runtime")]
-        : [field("Model", result.followsParent ? "follows parent" : result.primary), field("Thinking", result.reasoning)]),
+        : [field("Model", result.primary), field("Thinking", result.reasoning)]),
         ...(result.acpIncompatibility ? [field("ACP unavailable", result.acpIncompatibility)] : []),
         field("Status", result.status), ...(result.description ? [field("Description", result.description)] : [])])];
 }

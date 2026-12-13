@@ -101,13 +101,13 @@ test("same-name category and role receipts preserve their explicit identities", 
   expect(probe).toContain("ACP external-test / adapter default");
 });
 
-test("technical-lead output distinguishes ACP from its parent fallback", () => {
+test("custom technical-lead output shows its native model even with legacy parent flags", () => {
   const receipt = (result) => formatReceipt({ ok: true, command: "subagent-model", result });
   const bound = { kind: "native", section: "agents", name: "technical-lead", primary: "native/model",
     followsParent: false, nativeFollowsParent: true, acpBinding: { backend: "external-test", model: null } };
-  expect(receipt({ routes: [bound] })).toContain("native follows parent");
-  expect(receipt(bound)).toMatch(/Native model \(after clearing\)\s*follows parent/);
-  expect(receipt({ routes: [{ ...bound, acpBinding: undefined, followsParent: true }] })).toContain("follows parent");
+  expect(receipt({ routes: [bound] })).toContain("native native/model");
+  expect(receipt(bound)).toMatch(/Native model \(after clearing\)\s*native\/model/);
+  expect(receipt({ routes: [{ ...bound, acpBinding: undefined, followsParent: true }] })).toContain("native/model");
 });
 
 test("external probe continues to show backend health and configured versus selected model", () => {
