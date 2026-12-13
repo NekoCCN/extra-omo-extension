@@ -34,15 +34,15 @@ async function loadNativeProbe() {
   const probe = join(dir, "task-overlay-probe.js");
   // Exercise the pinned bundle's functions, not copies of their logic.
   await writeFile(probe, `${bundle}
-    export { D8 as directMode, Yoe as dagMode, ZQ as managedSpec, ace as taskRpc,
-      M2 as recordChildEvent, ab as taskRecord, pz as progressView, S2 as observeModel,
-      Y0 as createPool, Wte as dagRow, g2 as recoverChild, t0 as recoveryTranscript, OX as createSendEngine,
-      EX as createCancelControls, zre as stopRunChildren, j4 as teardownHandle,
-      z8 as validateTarget, cle as validateDagNodes, fle as toDagDefinition,
-      vre as toDagRoute, tie as canonicalDagNode, Qoe as dagDispatchSpec, tae as dagRecoverySpec,
-      q5 as batchItemDetail, vle as workflowHelp };
+    export { A7 as directMode, Hse as dagMode, jX as managedSpec, lpe as taskRpc,
+      I3 as recordChildEvent, Tb as taskRecord, eU as progressView, m3 as observeModel,
+      L1 as createPool, Lne as dagRow, a3 as recoverChild, B0 as recoveryTranscript, _0 as createSendEngine,
+      m0 as createCancelControls, Die as stopRunChildren, O6 as teardownHandle,
+      Qu as canonicalCategory, C7 as validateTarget, aue as validateDagNodes, lue as toDagDefinition,
+      pie as toDagRoute, Vie as canonicalDagNode, Gse as dagDispatchSpec, Vae as dagRecoverySpec,
+      P9 as batchItemDetail, fue as workflowHelp };
     export async function loadProgressDisplay() {
-      PF().module ??= await import("@earendil-works/pi-tui");
+      yz().module ??= await import("@earendil-works/pi-tui");
     }
   `);
   return { bundle, ...(await import(pathToFileURL(probe).href)) };
@@ -66,7 +66,7 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const after = createHash("sha256").update(await readFile(upstream)).digest("hex");
   expect(after).toBe(before);
   expect((await stat(join(dest, "plugin/extensions/omo-task.js"))).ino).not.toBe((await stat(upstream)).ino);
-  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe("5.1.99");
+  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe("5.1.108");
   const dependencies = join(await realpath(dest), "node_modules");
   const sourceRoot = await realpath(source);
   const hasPrivateDependencies = await lstat(join(sourceRoot, "node_modules")).then(() => true, (error) => {
@@ -84,7 +84,7 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const output = await new Response(launcher.stdout).text();
   const errors = await new Response(launcher.stderr).text();
   expect({ exit: await launcher.exited, errors }).toEqual({ exit: 0, errors: "" });
-  expect(output).toMatch(/^omo 5\.1\.99\b/);
+  expect(output).toMatch(/^omo 5\.1\.108\b/);
   await expect(stageOverlay(source, dest)).rejects.toThrow();
 });
 
@@ -240,9 +240,9 @@ baselineTest("workpool refuses an external plan before creating a pool", async (
 
 baselineTest("external adapter errors are not interpreted as provider fallback failures", async () => {
   const { bundle } = await nativeProbe();
-  const start = bundle.indexOf("function PQ(");
-  const end = bundle.indexOf("function RQ(", start);
-  const format = new Function("__omoExternalTask", "IZ", "TQ", "EZ", "RQ", "bQ", `${bundle.slice(start, end)};return PQ;`)(
+  const start = bundle.indexOf("function yX(");
+  const end = bundle.indexOf("function kX(", start);
+  const format = new Function("__omoExternalTask", "pV", "gX", "mV", "kX", "uX", `${bundle.slice(start, end)};return yX;`)(
     (task) => task.model.startsWith("external-task/"), () => undefined,
     () => ({ reason: "unavailable" }), () => ({ remaining: [], skipped: [] }),
     () => "model fallback exhausted", "model_chain_exhausted",
@@ -292,9 +292,9 @@ baselineTest("DAG and task-list views prefer a confirmed effective model when pr
   const fallback = { model: "external-task/external-test" };
   expect(dagRow(node, { taskRecord: () => fallback }, false, [])).toContain("model:external-task/external-test");
   let seen;
-  const start = bundle.indexOf("function _3(");
-  const end = bundle.indexOf("function y3(", start);
-  const captureTaskLabel = new Function("GF", `${bundle.slice(start, end)};return _3;`)((input) => { seen = input; return "shown"; });
+  const start = bundle.indexOf("function u4(");
+  const end = bundle.indexOf("function c4(", start);
+  const captureTaskLabel = new Function("Cz", `${bundle.slice(start, end)};return u4;`)((input) => { seen = input; return "shown"; });
   const effective = { provider: "agy", model_id: "fixture-model", display: "agy/fixture-model", source: "explicit" };
   expect(captureTaskLabel({ subagent_type: "external-test", resolved_model: undefined, effective_model: effective,
     model: "external-task/external-test" })).toBe("shown");
@@ -420,9 +420,9 @@ test("staging rejects a source with an unexpected task plugin before creating an
   roots.push(root);
   const fake = join(root, "source");
   await mkdir(join(fake, "plugin/extensions"), { recursive: true });
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.99" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.108" }));
   await writeFile(join(fake, "plugin/extensions/omo-task.js"), "unexpected");
-  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow("source version or task plugin hash does not match 5.1.99");
+  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow("source version or task plugin hash does not match 5.1.108");
   await expect(stat(join(root, "overlay"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -434,10 +434,10 @@ baselineTest("the guarded patch rejects missing and duplicate anchors", async ()
   await writeFile(probe, `${stager}\nexport { patch };\n`);
   const { patch } = await import(pathToFileURL(probe).href);
   const bundle = await readFile(join(source, "plugin/extensions/omo-task.js"), "utf8");
-  const anchor = "E=e.runnerFactories??Cle,$=()=>s.modelRegistry()";
+  const anchor = "E=e.runnerFactories??Nue,$=()=>s.modelRegistry()";
   expect(patch(bundle)).toContain("__externalBridge.factories");
   for (const invalid of [bundle.replace(anchor, ""), `${bundle}\n${anchor}`]) {
-    expect(() => patch(invalid)).toThrow(`OMO 5.1.99 staging anchor missing or ambiguous: ${anchor}`);
+    expect(() => patch(invalid)).toThrow(`OMO 5.1.108 staging anchor missing or ambiguous: ${anchor}`);
   }
 });
 
@@ -449,7 +449,7 @@ baselineTest("staging rejects a wrong package version even with the exact task b
   await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.84" }));
   await copyFile(join(source, "plugin/extensions/omo-task.js"), join(fake, "plugin/extensions/omo-task.js"));
   const overlay = join(root, "overlay");
-  await expect(stageOverlay(fake, overlay)).rejects.toThrow("source version or task plugin hash does not match 5.1.99");
+  await expect(stageOverlay(fake, overlay)).rejects.toThrow("source version or task plugin hash does not match 5.1.108");
   await expect(stat(overlay)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -461,7 +461,7 @@ for (const linkedParent of ["plugin", "extensions"]) baselineTest(`staging rejec
   const pluginDir = linkedParent === "plugin" ? join(external, "extensions") : external;
   await mkdir(pluginDir, { recursive: true });
   await mkdir(fake);
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.99" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.108" }));
   await copyFile(join(source, "plugin/extensions/omo-task.js"), join(pluginDir, "omo-task.js"));
   if (linkedParent === "extensions") await mkdir(join(fake, "plugin"));
   const link = join(fake, linkedParent === "plugin" ? "plugin" : "plugin/extensions");
@@ -534,6 +534,31 @@ baselineTest("a destination immediately below root retains its basename", async 
   expect(error).toMatchObject({ code: "EEXIST", path: destination });
 });
 
+baselineTest("the 5.1.108 category merge never silently falls back or chooses between legacy bindings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "omo-acp-category-merge-"));
+  roots.push(root);
+  const manifest = join(root, "manifest.json");
+  const { canonicalCategory } = await nativeProbe();
+  const legacy = { backend: "external-legacy", model: null };
+  const canonical = { backend: "external-canonical", model: null };
+  const makeBridge = async (categoryBindings) => {
+    await writeFile(manifest, JSON.stringify({ version: 1, categoryBindings, roles: {
+      "external-legacy": join(root, "legacy.mjs"), "external-canonical": join(root, "canonical.mjs"),
+    } }));
+    return createBridge({ env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest }, agents: {},
+      config: () => ({}), canonicalCategory, categoryInfo: (name) => ({ known: name === "deep", category: name }) });
+  };
+  const conflicting = await makeBridge({ "deep-low": legacy, "deep-high": canonical });
+  const stock = () => ({ kind: "resolved", plan: { model: "native/default" } });
+  expect(conflicting.isExternalCategoryRoute("deep-high")).toBe(true);
+  expect(conflicting.planner(stock)({ category: "deep" })).toMatchObject({ kind: "error",
+    error: { message: "Ambiguous ACP bindings for category deep; use the canonical category name." } });
+  expect(conflicting.planner(stock)({ category: "quick" })).toEqual(stock());
+  const explicit = await makeBridge({ "deep-low": legacy, "deep-high": legacy, deep: canonical });
+  expect(explicit.planner(stock)({ category: "deep-low" })).toMatchObject({ kind: "resolved",
+    plan: { category: "deep", model: "external-task/external-canonical" } });
+});
+
 baselineTest("pinned native guards, DAG persistence/dispatch, and presentation carry one-shot ACP models without weakening stock gates", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-acp-stage-model-"));
   roots.push(root);
@@ -546,11 +571,12 @@ baselineTest("pinned native guards, DAG persistence/dispatch, and presentation c
   }));
   const config = { agents: { "external-acp": {} }, categories: {}, task: { default_execution_mode: "auto" } };
   const agents = { "external-acp": {}, explore: {}, librarian: {} };
+  const { canonicalCategory } = await nativeProbe();
   const bridge = createBridge({
     env: { OMO_EXTERNAL_SUBAGENTS_MANIFEST: manifest },
     agents, config: () => config, native: {},
     resolve: () => ({}), toPlan: (x) => x,
-    canonicalCategory: (name) => (name === "deep" ? "deep-low" : name),
+    canonicalCategory,
   });
   const {
     validateTarget, validateDagNodes, toDagDefinition, toDagRoute, canonicalDagNode,
@@ -562,7 +588,7 @@ baselineTest("pinned native guards, DAG persistence/dispatch, and presentation c
   expect(validateTarget({ category: "quick", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toMatchObject({
     kind: "error", error: { code: "category_with_model" },
   });
-  expect(validateTarget({ category: "deep-low", model: "vendor/native" }, bridge)).toMatchObject({
+  expect(validateTarget({ category: "deep", model: "vendor/native" }, bridge)).toMatchObject({
     kind: "error", error: { code: "category_with_model" },
   });
   expect(validateTarget({ subagent_type: "librarian", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toMatchObject({
@@ -572,26 +598,26 @@ baselineTest("pinned native guards, DAG persistence/dispatch, and presentation c
     kind: "error", error: { code: "agent_with_model" },
   });
   expect(validateTarget({ category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
-    kind: "category", category: "deep-low",
+    kind: "category", category: "deep",
   });
   expect(validateTarget({ category: "deep", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
-    kind: "category", category: "deep-low",
+    kind: "category", category: "deep",
   });
   expect(validateTarget({ subagent_type: "explore", model: "acp:external-acp/google/gemini-2.5-pro" }, bridge)).toEqual({
     kind: "subagent_type", subagentType: "explore",
   });
 
   // DAG validation, definition, route persistence, fingerprint canonicalization, and both dispatch/recovery builders preserve category+model.
-  const catNode = { id: "n1", category: "deep-low", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "TASK: go\nSTOP WHEN done." };
-  const plainCatNode = { id: "n2", category: "deep-low", prompt: "TASK: go\nSTOP WHEN done." };
+  const catNode = { id: "n1", category: "deep", model: "acp:external-acp/google/gemini-2.5-pro", prompt: "TASK: go\nSTOP WHEN done." };
+  const plainCatNode = { id: "n2", category: "deep", prompt: "TASK: go\nSTOP WHEN done." };
   expect(validateDagNodes([catNode, plainCatNode], bridge)).toEqual([]);
   expect(validateDagNodes([{ id: "n3", category: "quick", model: "acp:external-acp/m", prompt: "x" }], bridge))
     .toMatchObject([{ node_id: "n3", code: "category_with_model" }]);
   expect(toDagDefinition({ key: "k", name: "n", nodes: [catNode] }).nodes[0].model).toBe(catNode.model);
-  expect(toDagRoute(catNode)).toEqual({ kind: "category", category: "deep-low", model: catNode.model });
-  expect(toDagRoute(plainCatNode)).toEqual({ kind: "category", category: "deep-low" });
-  expect(canonicalDagNode(catNode).route).toEqual({ kind: "category", category: "deep-low", model: catNode.model });
-  expect(canonicalDagNode(plainCatNode).route).toEqual({ kind: "category", category: "deep-low" });
+  expect(toDagRoute(catNode)).toEqual({ kind: "category", category: "deep", model: catNode.model });
+  expect(toDagRoute(plainCatNode)).toEqual({ kind: "category", category: "deep" });
+  expect(canonicalDagNode(catNode).route).toEqual({ kind: "category", category: "deep", model: catNode.model });
+  expect(canonicalDagNode(plainCatNode).route).toEqual({ kind: "category", category: "deep" });
 
   const checkpoint = {
     parentSessionId: "p1", rootSessionId: "r1",
@@ -603,17 +629,17 @@ baselineTest("pinned native guards, DAG persistence/dispatch, and presentation c
     definitionNodes: new Map([["n1", { id: "n1", effectivePrompt: "go" }]]),
     executionMode: { externalBridge: bridge, agents, config, autoMode: () => "process" },
   }, "n1");
-  expect(primarySpec).toMatchObject({ category: "deep-low", model: catNode.model, execution_mode: "in-process" });
+  expect(primarySpec).toMatchObject({ category: "deep", model: catNode.model, execution_mode: "in-process" });
   const recoverySpec = dagRecoverySpec(checkpoint, "n1", 0);
-  expect(recoverySpec).toMatchObject({ category: "deep-low", model: catNode.model });
+  expect(recoverySpec).toMatchObject({ category: "deep", model: catNode.model });
 
   // Presentation: dagRow, progressView, and batchItemDetail carry effective_model.
   const pendingNode = { id: "n1", state: "pending", route: toDagRoute(catNode) };
   expect(dagRow(pendingNode, { taskRecord: () => undefined }, false, [])).toContain(`model:${catNode.model}`);
   const effective = { provider: "agy", model_id: "google/gemini-2.5-pro", display: "agy/google/gemini-2.5-pro", source: "explicit" };
-  expect(batchItemDetail({ kind: "category", category: "deep-low" }, { task_id: "t1", name: "t1", status: "completed", effective_model: effective }))
+  expect(batchItemDetail({ kind: "category", category: "deep" }, { task_id: "t1", name: "t1", status: "completed", effective_model: effective }))
     .toMatchObject({ effective_model: effective });
-  const pv = progressView("t1", { category: "deep-low", model: "external-task/external-acp/google%2Fgemini-2.5-pro" }, 0, () => 1);
+  const pv = progressView("t1", { category: "deep", model: "external-task/external-acp/google%2Fgemini-2.5-pro" }, 0, () => 1);
   expect(pv.accept({ type: "external_subagent_model_confirmed", message: { provider: "agy", model: "google/gemini-2.5-pro" } })).toBe(true);
   expect(pv.details().progress.activity).toContain("agy/google/gemini-2.5-pro");
 });

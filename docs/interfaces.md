@@ -1,8 +1,10 @@
 # Extension commands
 
-The original interfaces were tested on **OmO Native 5.1.84**. The
-`prompts` command was verified on **5.1.99**. The menus
-run inside OmO itself; no terminal multiplexer is required.
+The stock extension RPC smoke target is **OmO Native 5.1.108**. The
+[staged ACP runner](../extensions/external-subagents/README.md) also requires
+the exact **5.1.108** npm Task bundle. The original interfaces were tested on **5.1.84**, and
+`prompts` was first verified on **5.1.99**. The menus run inside OmO itself;
+no terminal multiplexer is required.
 
 | Command | OmO TUI | RPC and CLI |
 | --- | --- | --- |
@@ -407,7 +409,7 @@ Behavior and bounds:
 
 ### One-shot ACP model dispatch (Task and DAG)
 
-On a staged OmO **5.1.99** runtime, native `task` (single and batch) and
+On a staged OmO **5.1.108** runtime, native `task` (single and batch) and
 `workflow` (DAG) calls accept an optional one-shot ACP model override using the
 `acp:` namespace:
 
@@ -424,12 +426,12 @@ model: "acp:<external-role>/<exact-model-id>"
   `acp:external-acp/org/team/claude:high`). Model IDs must be non-empty, at most
   160 characters, and contain no whitespace, control characters, or directional
   overrides.
-- **Supported targets (tested on staged OmO 5.1.99):**
+- **Supported targets:**
   1. Direct external roles (`subagent_type: "external-*"`).
   2. ACP-bound native roles (`roleBindings`, including bound built-in roles such
      as `explore` and custom roles such as `delivery-worker`).
   3. ACP-bound native categories (`categoryBindings`, including canonicalized
-     aliases such as `deep` → `deep-low`), in single `task`, batch `tasks`, and
+     aliases such as `deep-low` → `deep`), in single `task`, batch `tasks`, and
      `workflow` DAG nodes (including `workflow retry` from the DAG journal).
 
 #### Direct `task` examples
@@ -456,11 +458,11 @@ ACP-bound native role (`roleBindings["delivery-worker"].backend === "external-ac
 }
 ```
 
-ACP-bound native category (`categoryBindings["deep-low"].backend === "external-acp"`):
+ACP-bound native category (`categoryBindings.deep.backend === "external-acp"`):
 
 ```json
 {
-  "category": "deep-low",
+  "category": "deep",
   "model": "acp:external-acp/google/gemini-2.5-pro",
   "execution_mode": "in-process",
   "prompt": "Audit the error handling path."
@@ -473,7 +475,7 @@ Batch `task` item with an ACP-bound category:
 {
   "tasks": [
     {
-      "category": "deep-low",
+      "category": "deep",
       "model": "acp:external-acp/google/gemini-2.5-pro",
       "prompt": "Check bridge validation rules."
     }
@@ -506,7 +508,7 @@ Batch `task` item with an ACP-bound category:
       },
       {
         "id": "bound-cat",
-        "category": "deep-low",
+        "category": "deep",
         "model": "acp:external-acp/google/gemini-2.5-pro",
         "dependsOn": ["bound-role"],
         "prompt": "TASK: Produce final summary.\nSTOP WHEN done."

@@ -2,7 +2,7 @@
 
 Run an explicitly configured `external-*` role through the existing native task
 manager using a local adapter module. This is not an official OmO distribution
-and targets the **5.1.99** `omo-ai` npm package only (see section 5).
+and targets the **5.1.108** `omo-ai` npm package only (see section 5).
 
 An adapter is **not** a model, shell command, new model-visible tool, or
 replacement for an existing role.
@@ -217,7 +217,7 @@ and an ACP-bound native category (`categoryBindings`):
 ```
 
 ```json
-{ "id": "bound-cat", "category": "deep-low", "model": "acp:external-example/google/gemini-2.5-pro", "prompt": "TASK: Audit changes.\nSTOP WHEN done." }
+{ "id": "bound-cat", "category": "deep", "model": "acp:external-example/google/gemini-2.5-pro", "prompt": "TASK: Audit changes.\nSTOP WHEN done." }
 ```
 
 Model-argument rules (see [`docs/interfaces.md`](../../docs/interfaces.md#one-shot-acp-model-dispatch-task-and-dag) for the full error table and discovery via `/acp-model` or `acp_models`):
@@ -287,7 +287,7 @@ not list is not claimed: its specs run natively.
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
-bun /absolute/new/overlay/bin/omo.js --version # omo 5.1.99
+bun /absolute/new/overlay/bin/omo.js --version # omo 5.1.108
 OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json bun /absolute/new/overlay/bin/omo.js
 ```
 
@@ -297,13 +297,16 @@ On Windows, use absolute Windows paths and set
 
 Staging copies the package into a new directory outside the source (staging the
 same destination twice fails) and patches only the overlay's
-`plugin/extensions/omo-task.js`, after checking the source is 5.1.99 with task
-bundle SHA-256 `3c07589c10f123b7a75ed190390454c60ab9c2e6af6cf814492d6f55ecce9a6a`
+`plugin/extensions/omo-task.js`, after checking the source is 5.1.108 with task
+bundle SHA-256 `8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a`
 and all patch anchors match exactly once. A different version, hash, or patch
 layout is rejected before copying. When a flat npm install keeps dependencies
 beside the source package, the overlay shares them through a directory
 junction on Windows or a symlink on Linux. Revalidate the runtime after an
 upstream upgrade rather than bypassing the guard.
+Native 5.1.108 aliases `deep-low` and `deep-high` to `deep`. Use `deep` in new
+manifests. A lone legacy key still works; an explicit canonical key wins, and
+both legacy keys without a canonical key make the route fail closed.
 Staging does not write to the source package. To roll back, use the stock `omo`
 launcher again; task history in the state directory stays intact.
 

@@ -312,10 +312,19 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
   let managedModels = {};
   let roleBindings = {};
   let categoryBindings = {};
+  const ambiguousCategories = new Set();
   let disabledBackends = {};
   let manifestError;
   try {
     ({ roles: modules, managedModels, roleBindings, categoryBindings, disabledBackends } = loadExternalManifest(env));
+    const normalized = new Map();
+    for (const [category, binding] of Object.entries(categoryBindings)) {
+      const name = canonical(category);
+      if (name !== category && Object.hasOwn(categoryBindings, name)) continue;
+      if (normalized.has(name)) ambiguousCategories.add(name);
+      normalized.set(name, binding);
+    }
+    categoryBindings = Object.fromEntries(normalized);
   } catch (error) {
     manifestError = error instanceof Error ? error : new Error(String(error));
   }
@@ -341,11 +350,14 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
       boundBinding(role) !== undefined;
   }
   function routedCategory(category) {
-    return boundCategoryBinding(category) !== undefined;
+    return ambiguousCategories.has(canonical(category)) || boundCategoryBinding(category) !== undefined;
   }
   function validateSpec(spec) {
     const role = spec.agentType;
     const category = spec.category;
+    if (ambiguousCategories.has(canonical(category))) {
+      throw new Error(`Ambiguous ACP bindings for category ${canonical(category)}; use the canonical category name.`);
+    }
     const bound = boundBinding(role);
     const boundCategory = boundCategoryBinding(category);
     if (bound && boundCategory) throw new Error("External task route and agent type do not match");
@@ -418,6 +430,9 @@ export function createBridge({ env, agents, config, native, resolve, toPlan, can
     isExternalCategoryRoute: routedCategory,
     planner: (stock) => (request, currentConfig) => {
       const role = request.subagent_type;
+      if (typeof request.category === "string" && role === undefined && ambiguousCategories.has(canonical(request.category))) {
+        return failure(`Ambiguous ACP bindings for category ${canonical(request.category)}; use the canonical category name.`);
+      }
       if (typeof request.category === "string" && request.subagent_type === undefined &&
           boundCategoryBinding(request.category) !== undefined) {
         const bound = boundCategoryBinding(request.category);

@@ -9,7 +9,7 @@
     "omo-ext": "./bin/omo-ext.js",
     "omo-session": "./bin/omo-session.js"
   },
-  "files": ["bin", "extensions", "docs", "README.md", "README.zh-CN.md"],
+  "files": ["bin", "extensions", "docs", "scripts/native-smoke.sh", "README.md", "README.zh-CN.md"],
   "scripts": {
     "test": "bun test ./extensions --isolate"
   },
