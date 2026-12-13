@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="172" viewBox="0 0 800 172" role="img" aria-labelledby="title desc">
+  <title id="title">Prompt timing and context compaction</title>
+  <desc id="desc">Saved prompts can apply on the first normal turn and the first normal turn after compaction, or every normal turn. Auto-compact shows a per-model threshold.</desc>
+  <rect width="800" height="172" rx="16" fill="#131722"/>
+  <g fill="#29252b" stroke="#55464e"><rect x="20" y="19" width="406" height="134" rx="10"/><rect x="446" y="19" width="334" height="134" rx="10"/></g>
+  <g font-family="monospace" font-size="16" fill="#f9eceb">
+    <text x="40" y="48" fill="#ffc0af">/prompts</text><text x="40" y="79">First turn</text><text x="198" y="79">First after compact</text><text x="40" y="134" fill="#e0c8ce">Or apply on every normal turn</text>
+    <text x="466" y="48" fill="#ffc0af">/auto-compact</text><text x="466" y="133" fill="#e0c8ce">Example threshold: 65%</text>
+  </g>
+  <path d="M48 98h158" stroke="#987b85" stroke-width="2" stroke-dasharray="4 4"/><circle cx="48" cy="98" r="5" fill="#ffc0af"/><circle cx="206" cy="98" r="5" fill="#ffc0af"/>
+  <rect x="466" y="77" width="291" height="16" rx="8" fill="#523e49"/><rect x="466" y="77" width="133" height="16" rx="8" fill="#ffc0af"/><path d="M655 69v32" stroke="#fff0ed" stroke-width="2"/>
+</svg>

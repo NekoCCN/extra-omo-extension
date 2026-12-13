@@ -2,7 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Extensions for [OmO Native](https://omo.dev/). Make the sidebar easier to scan, switch subagent models from the terminal, or run an external ACP agent in an OmO Task or DAG.
+**Eight extensions for [OmO Native](https://omo.dev/):** a more readable terminal, reusable prompts, model routing, and optional ACP agents for Tasks and DAGs.
+
+[Install](#install) · [Feature cards](#features) · [Web compatibility](#web) · [ACP setup](#acp) · [CLI & RPC](#interfaces) · [Tests](#tests)
+
+**Current target: Native 5.1.108.** The standard install loads extensions without patching Native. ACP **dispatch** uses a separately staged copy of the exact `omo-ai` 5.1.108 npm package.
 
 ## Install
 
@@ -25,20 +29,65 @@ To load just one extension, add its path to the package entry in `settings.json`
 }
 ```
 
-Earlier TUI extensions were tested on OmO Native **5.1.81** with Senpi **2026.11.19-5**. `/prompts` was verified on OmO Native **5.1.99**. If you already installed an extension by hand, keep only one copy loaded.
+If you already installed an extension by hand, keep only one copy loaded.
 
-## Extensions
+<a id="features"></a>
+## Feature cards
 
-| Extension | What you get |
+The diagrams illustrate the workflows; they are not screenshots.
+
+### Task and background views
+
+![The AGENTS and BACKGROUND sidebar rows beside a scrollable agent detail popup](docs/images/tasks.svg)
+
+| Extension | Try it in Native |
 | --- | --- |
-| `acp-model` | Search advertised ACP models across backends (`模型列表`), expose the read-only `acp_models` discovery tool, set direct-role defaults, enable/disable backends, and run preflight or confirmed verification. |
-| `agent-detail-style` | Open an **AGENTS** row and scroll its fixed-size popup. Fold long replies and tool groups separately. |
-| `sidebar-density` | Shorter tool and TODO rows, up to eight **AGENTS**, and a **BACKGROUND** popup for shell jobs and monitors. |
-| `subagent-model` | Edit native routes and manage per-role/category ACP bindings and opted-in direct external defaults with `/subagent-model`. |
-| `auto-compact` | Check context usage with `/auto-compact` and choose when each model starts compacting. |
-| `planning-guide` | Switch between OmO, Standard, and Bot with `/mode`, or discover four restricted launch modes. |
-| `prompts` | Manage reusable prompts and choose when enabled prompts are injected. |
-| `herdr-status` | Use the installed `sakura-nocturne` theme inside Herdr without changing your global theme. |
+| [`agent-detail-style`](extensions/agent-detail-style/index.js) | Open a native **AGENTS** link for a fixed-size, scrollable popup. Expand or collapse replies and tool groups separately. |
+| [`sidebar-density`](extensions/sidebar-density/index.js) | Scan tighter tool and TODO rows, see up to eight agents, and open **BACKGROUND** for shell jobs and monitors. Use `/actions` to find available views from the keyboard. |
+
+### Model routing and ACP
+
+![A Task or DAG node can use its native model route or an explicit ACP binding](docs/images/routing.svg)
+
+| Extension | Try it in Native |
+| --- | --- |
+| [`subagent-model`](extensions/subagent-model/index.js) | Use `/subagent-model` to create or edit native role and category routes, manage ACP bindings and Thinking, or inspect opted-in external defaults. |
+| [`acpagent` → `/acp-model`](docs/interfaces.md#acp-model) | Browse searchable advertised models (`模型列表`), enable or disable backends, set direct-role defaults, or run preflight and confirmed verification. Use read-only `acp_models` for exact dispatch references. |
+
+### Prompts and context
+
+![Prompt scheduling after compaction and an example per-model compaction threshold](docs/images/context.svg)
+
+| Extension | Try it in Native |
+| --- | --- |
+| [`prompts`](extensions/prompts/index.js) | Use [`/prompts`](#manage-prompts) to save reusable instructions and decide when they apply. |
+| [`auto-compact`](extensions/auto-compact/index.js) | Use `/auto-compact` to inspect context usage and preview, save, or reset a model’s threshold without triggering compaction. |
+
+### Session modes and Herdr
+
+![Three live modes, four separate-launch modes, and a Herdr-only theme](docs/images/modes.svg)
+
+| Extension | Try it in Native |
+| --- | --- |
+| [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, and **Bot** with `/mode`. Start `liner`, `chat`, `pure`, or `purechat` separately with [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
+| [`herdr-status`](extensions/herdr-status/index.js) | Use the installed `sakura-nocturne` theme in a Herdr terminal pane without changing the global theme. No slash command or RPC is needed. |
+
+<a id="web"></a>
+## OmO Web compatibility
+
+OmO Web **0.1.42** has its own browser UI. It talks to loaded Extra commands through structured Native interfaces; it does not render the terminal sidebar, popups, or theme in the browser.
+
+| Where in Web | What works there |
+| --- | --- |
+| **Composer → Options → Prompt library** · **Session management → Runtime settings** | Manage saved prompts and switch the three live modes. The four restricted modes show a terminal launch hint only. |
+| **Run details → Overview** | Inspect or edit Extra’s per-model threshold. Context sampling, the session auto-compaction toggle, and manual compaction are first-party Web/Native features. |
+| **Run details → Subagents / Background** | Inspect child tasks, transcripts and background work in Web’s own views. The TUI’s sidebar density, collapsible popup and job previews do not carry over as widgets. |
+| **Run details → Subagents / Capabilities / DAG** | Manage routes, ACP bindings and backends; dispatch ACP agents or build mixed Native/ACP DAGs when a compatible staged runtime **and** manifest are loaded. Management alone does not enable dispatch. |
+| **Terminal only** | Herdr theming, separate restricted launches, CLI scripts, provider credentials, and ACP backend installation/login, manifest creation, and staging. Web can display a Herdr connection snapshot read-only. |
+
+Web can reuse a verified Extra checkout or attempt to install its own reviewed revision (`ffc0bcc`) when Extra is missing; this does not guarantee the latest Extra changes or a matching ACP runtime. See [Web’s integration guide](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/extra-omo-extension.md) for availability, busy-session limits, and runtime selection, or see real Web screenshots of [ACP routes](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-acp-routes.webp) and [background jobs](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-background-jobs.webp).
+
+Web’s published integration evidence uses Native 5.1.99; the earlier unmodified Web 0.1.23 journal read is also historical, not a blanket compatibility claim for newer combinations.
 
 ## Manage prompts
 
@@ -46,17 +95,18 @@ Open `/prompts` to add or edit a reusable prompt. New entries are saved disabled
 
 `/prompts` is independent of `planning-guide`: you can load either on its own. `/mode` still controls the built-in planning guidance, not your saved prompts. See the [RPC examples](docs/interfaces.md#prompt-library).
 
+<a id="acp"></a>
 ## Run an ACP agent as a subagent
 
 The [Agent Client Protocol](https://agentclientprotocol.com/) bridge runs an external agent under OmO's own Task manager. You can start it from a Task or a DAG node. OmO tracks the task, reports the result, and keeps the child conversation under the parent session.
 
-ACP v1 can record real tool calls and their reported success or failure. An unfinished call stays without a result. ACP v2 currently records text that can be attributed to the turn. The journal leaves out private reasoning, raw tool arguments and output. Unmodified OmO Web **0.1.23** read the same Native records during testing.
+ACP v1 can record real tool calls and their reported success or failure. An unfinished call stays without a result. ACP v2 currently records text that can be attributed to the turn. The journal leaves out private reasoning, raw tool arguments and output.
 
-Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of OmO Native **5.1.99**:
+Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of the **5.1.108** `omo-ai` npm package:
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
-OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json /absolute/new/overlay/bin/omo.js
+OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json bun /absolute/new/overlay/bin/omo.js
 ```
 
 `stage.js` checks the package version and task bundle hash before copying. Use your stock `omo` binary to go back. The generic adapter starts with `permissionPolicy: "deny"`. Bring your own provider credentials and configuration.
@@ -75,6 +125,7 @@ See the [`/acp-model` reference](docs/interfaces.md#acp-model) for CLI/RPC examp
 
 Presets are available for Qoder CLI, Qoder CLI CN, and CodeBuddy Code (the terminal agent, not the WorkBuddy desktop client). These ACP v1 backends use their own login and do not advertise a system-prompt channel. Omit `prompt` on direct external roles; an explicitly bound role can send its persona as a labeled user-priority prefix instead. See [§4e](extensions/external-subagents/ACP-README.md#4e-ready-presets-for-qoder-cli-and-workbuddy--codebuddy-code) for setup.
 
+<a id="interfaces"></a>
 ## TUI, RPC, and CLI
 
 Use the slash menus in the TUI or use the same operations programmatically via
@@ -95,11 +146,14 @@ Terminal rendering stays in the TUI; headless requests return status or data,
 not simulated clicks, windows, or themes. CLI output is readable text by
 default and stable JSON with `--json`.
 
-## Development
+<a id="tests"></a>
+## Development and tests
 
 ```sh
 bun install
 bun run test
 ```
 
-The tests use local fixtures and don't call a model. To include the Native staging and RPC tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of an installed `omo-ai` **5.1.99** package.
+The tests use local fixtures and don’t call a model. To include the staged integration tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of the installed `omo-ai` **5.1.108** package. To check the stock runtime in an isolated profile without credentials, run `bash scripts/native-smoke.sh /absolute/path/to/omo`.
+
+Historical checks: earlier TUI extensions were tested on Native **5.1.81** / Senpi **2026.11.19-5**; `/prompts` was verified on Native **5.1.99**.

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="172" viewBox="0 0 800 172" role="img" aria-labelledby="title desc">
+  <title id="title">Native task and background views</title>
+  <desc id="desc">An active child in the compact sidebar opens a scrollable detail view. Background jobs and monitors stay grouped in the sidebar.</desc>
+  <rect width="800" height="172" rx="16" fill="#131722"/>
+  <g fill="#1d2535" stroke="#354458"><rect x="20" y="18" width="290" height="136" rx="10"/><rect x="358" y="18" width="422" height="136" rx="10"/></g>
+  <path d="M321 76h24m-7-7 7 7-7 7" fill="none" stroke="#83dcc6" stroke-width="2"/>
+  <g font-family="monospace" font-size="16" fill="#e8edf8">
+    <text x="38" y="47" fill="#83dcc6">AGENTS</text><text x="54" y="76">route audit</text><text x="192" y="76" fill="#a8b8d1">running</text>
+    <text x="38" y="111" fill="#83dcc6">BACKGROUND</text><text x="38" y="136">1 shell · 1 monitor</text>
+    <text x="378" y="47" fill="#83dcc6">AGENT DETAIL / route audit</text><text x="378" y="77">− Reply        Reviewing routes…</text><text x="378" y="106">+ Tool group   3 calls</text><text x="378" y="134" fill="#a8b8d1">Scroll inside the popup</text>
+  </g>
+  <circle cx="40" cy="71" r="4" fill="#83dcc6"/><path d="M755 64v70" stroke="#354458" stroke-width="4" stroke-linecap="round"/><path d="M755 68v23" stroke="#83dcc6" stroke-width="4" stroke-linecap="round"/>
+</svg>
