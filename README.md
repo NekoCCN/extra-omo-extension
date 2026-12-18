@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Eight extensions for [OmO Native](https://omo.dev/):** a more readable terminal, reusable prompts, model routing, and optional ACP agents for Tasks and DAGs.
+**Nine extensions for [OmO Native](https://omo.dev/):** a more readable terminal, reusable prompts, model routing, per-session memory controls, and optional ACP agents for Tasks and DAGs.
 
 [Install](#install) · [Feature cards](#features) · [Web compatibility](#web) · [ACP setup](#acp) · [CLI & RPC](#interfaces) · [Tests](#tests)
 
@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-Restart OmO or run `/reload` in an idle session. This loads the eight extensions listed in [`package.json`](package.json). Use the ACP setup below if you want external agents.
+Restart OmO or run `/reload` in an idle session. This loads the extensions listed in [`package.json`](package.json). External dispatch and session memory control require the staged runtime below.
 
 To load just one extension, add its path to the package entry in `settings.json`:
 
@@ -71,6 +71,7 @@ The diagrams illustrate the workflows; they are not screenshots.
 | --- | --- |
 | [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, and **Bot** with `/mode`. Start `liner`, `chat`, `pure`, or `purechat` separately with [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
 | [`herdr-status`](extensions/herdr-status/index.js) | Use the installed `sakura-nocturne` theme in a Herdr terminal pane without changing the global theme. No slash command or RPC is needed. |
+| [`session-memory`](docs/interfaces.md#session-memory) | Pause long-term memory for one conversation with `/session-memory off`. Check `status` or resume with `on`. Requires the matching staged runtime. **Not incognito:** chat history is still saved. |
 
 <a id="web"></a>
 ## OmO Web compatibility

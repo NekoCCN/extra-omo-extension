@@ -62,7 +62,11 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const dest = join(root, "omo-ai");
   const upstream = join(source, "plugin/extensions/omo-task.js");
   const before = createHash("sha256").update(await readFile(upstream)).digest("hex");
+  const memory = join(source, "plugin/extensions/omo.js");
+  const native = await readFile(memory, "utf8");
   await stageOverlay(source, dest);
+  expect(await readFile(memory, "utf8") === native).toBe(true);
+  expect((await readFile(join(dest, "plugin/extensions/omo.js"), "utf8")).includes("extra-omo-extension.session-memory.v1")).toBe(true);
   const after = createHash("sha256").update(await readFile(upstream)).digest("hex");
   expect(after).toBe(before);
   expect((await stat(join(dest, "plugin/extensions/omo-task.js"))).ino).not.toBe((await stat(upstream)).ino);

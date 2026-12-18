@@ -7,8 +7,11 @@ import * as staging from "./stage.js";
 
 test("a staged runtime leaf invalidates the patch fingerprint without changes to stage.js or runtime.js", async () => {
   expect(typeof staging.getOverlayPatchFingerprint).toBe("function");
-  const root = await mkdtemp(join(tmpdir(), "omo-stage-fingerprint-"));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const base = await mkdtemp(join(tmpdir(), "omo-stage-fingerprint-"));
+  onTestFinished(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "external-subagents");
+  const adapter = join(base, "session-memory/adapter.js");
+  await cp(fileURLToPath(new URL("../session-memory/adapter.js", import.meta.url)), adapter);
   await cp(fileURLToPath(new URL(".", import.meta.url)), root, { recursive: true });
   const { getOverlayPatchFingerprint } = await import(pathToFileURL(join(root, "stage.js")).href);
   const before = await staging.getOverlayPatchFingerprint();
@@ -25,6 +28,10 @@ test("a staged runtime leaf invalidates the patch fingerprint without changes to
   }
   await appendFile(join(root, "ACP-README.md"), "\nDocumentation-only change.\n");
   expect(await getOverlayPatchFingerprint()).toBe(before);
+  await appendFile(adapter, "\nthrow Error('must not execute');\n");
+  await expect(getOverlayPatchFingerprint()).rejects.toThrow("adapter hash");
+  await rm(adapter);
+  await expect(getOverlayPatchFingerprint()).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("the launcher can hash an explicit bridge fixture with only the named runtime leaves", async () => {

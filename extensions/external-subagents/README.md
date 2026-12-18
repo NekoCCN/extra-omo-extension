@@ -296,10 +296,11 @@ On Windows, use absolute Windows paths and set
 `bin/omo.js` with Bun. The standalone `omo.exe` is not a staging source.
 
 Staging copies the package into a new directory outside the source (staging the
-same destination twice fails) and patches only the overlay's
-`plugin/extensions/omo-task.js`, after checking the source is 5.1.108 with task
-bundle SHA-256 `8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a`
-and all patch anchors match exactly once. A different version, hash, or patch
+same destination twice fails) and patches the overlay's `plugin/extensions/omo-task.js`
+and `plugin/extensions/omo.js` for [session memory](../../docs/interfaces.md#session-memory).
+It checks the 5.1.108 task bundle SHA-256 `8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a`,
+the memory bundle SHA-256 `7bae83f67e3c139cf74486ffbc3b291528628c08a67b9e8ffa3684b2f15de242`,
+the adapter hash and unique patch anchors. A different version, hash, or patch
 layout is rejected before copying. When a flat npm install keeps dependencies
 beside the source package, the overlay shares them through a directory
 junction on Windows or a symlink on Linux. Revalidate the runtime after an

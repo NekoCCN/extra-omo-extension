@@ -25,6 +25,7 @@
       "./extensions/herdr-status/index.js",
       "./extensions/planning-guide/index.js",
       "./extensions/prompts/index.js",
+      "./extensions/session-memory/index.js",
       "./extensions/sidebar-density/index.js",
       "./extensions/subagent-model/index.js"
     ]

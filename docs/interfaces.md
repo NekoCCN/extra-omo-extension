@@ -9,6 +9,7 @@ no terminal multiplexer is required.
 | Command | OmO TUI | RPC and CLI |
 | --- | --- | --- |
 | `mode` | Pick the current session's mode | Show or change `omo`, `standard`, or `bot` |
+| `session-memory` | Text only; no menu | [Pause, resume or query one session](#session-memory) on the staged host |
 | `prompts` | Search and manage saved prompts and choose when they apply | Native RPC and `omo-ext`: list, read, add, update, or remove prompts |
 | `auto-compact` | Inspect usage and preview a model's reserve boundary | Show, preview, set, or remove the user override |
 | `subagent-model` | Create and search native routes; edit per-role/category ACP bindings, ACP Thinking, and managed direct defaults (surfaces disabled backends and blocks new bindings to them) | Create, list, show, probe ACP bindings, or apply a confirmed edit |
@@ -23,6 +24,24 @@ registers `/acp-model` plus the read-only [`acp_models`](#read-only-discovery-to
 discovery tool (no model prompts, no main `/model` registration). The ACP
 runtime bridge is opt-in; normal package installation does not patch the OmO
 runtime.
+
+## Session memory
+
+Use `/session-memory off` in the target conversation between turns. Check `/session-memory status` before sending sensitive text; `/session-memory on` resumes future memory work. The switch belongs to the session journal, not the workspace. Two sessions in one host can differ.
+
+For Native multi-session RPC, use the **route handle** returned by `open_session` in the outer envelope, never a target ID inside `data`:
+
+```json
+{"type":"extension_request","id":"pause","sessionId":"ROUTE","name":"session-memory","data":{"action":"off"}}
+```
+
+`action` accepts `off`, `on` or `status`. A successful pause returns `paused: true` and the journal's session ID. The Web command relay also accepts `/session-memory off`; machine clients can use `/session-memory --json {"action":"status"}` for an `OMO_EXT_V1` receipt. Treat errors and missing receipts as **unconfirmed**, not paused. `paused: false` only means the gate is open, not that the memory repository is healthy.
+
+Load the Extra extension **and** start the matching [staged Native 5.1.108 copy](../extensions/external-subagents/README.md). A stock or older host cannot enforce the switch. Installing the package alone does not change the host. Reopening the journal outside this runtime does not enforce the pause either.
+
+This pauses Native's long-term memory injection, recall and collection for subsequent turns. The memory tool may still be listed but is blocked. It does not delete earlier memories, cancel work already started, remove past messages or disable repository sync, ordinary files, tools or logging. The model still sees conversation history. Forks with new session IDs do not inherit the switch. After resuming, a new message or answer may quote earlier content and become eligible for memory. Use a separate conversation if that matters.
+
+In this staged runtime, Reflection and Dream use the filtered memory path from the first turn, even for sessions that never pause. They cannot reuse a raw parent journal via `--fork`: a queued worker could otherwise read messages added after `off`. This trades possible parent-cache savings for isolation. Ordinary Task forks are unchanged.
 
 ## Plain CLI
 

@@ -6,6 +6,19 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const version = "5.1.108";
 const expectedHash = "8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a";
 const plugin = "plugin/extensions/omo-task.js";
+const memoryPlugin = "plugin/extensions/omo.js";
+// Web hashes stage.js separately from the four bridge files. Update this pin
+// with every reviewed adapter change so both overlay caches are invalidated.
+const adapterHash = "8ca44e074c3cb6fe087512769debc5d3d9da1b169b58b943f847dbe686ac1c04";
+
+async function verifiedAdapter() {
+  const bytes = await readFile(new URL("../session-memory/adapter.js", import.meta.url));
+  if (createHash("sha256").update(bytes).digest("hex") !== adapterHash) {
+    throw new Error("Session memory adapter hash mismatch");
+  }
+  return bytes;
+}
+
 const runtimeFiles = [
   ["runtime.js", "external-subagents-runtime.js"],
   ["external-subagents-child.js"],
@@ -30,6 +43,7 @@ export async function stageRuntimeHash(bridgePath) {
 }
 
 export async function getOverlayPatchFingerprint() {
+  await verifiedAdapter();
   const bridgePath = fileURLToPath(new URL("./runtime.js", import.meta.url));
   return hashEntries([["stage.js", fileURLToPath(import.meta.url)], ...runtimeEntries(bridgePath)]);
 }
@@ -237,6 +251,10 @@ export async function stageOverlay(sourcePath, destinationPath) {
   const hash = createHash("sha256").update(original).digest("hex");
   if (packageInfo.version !== version || hash !== expectedHash) throw new Error(`OMO source version or task plugin hash does not match ${version}`);
   const patched = patch(original.toString("utf8"));
+  // Import exactly the bytes verified above, without reopening the path.
+  const adapter = await verifiedAdapter();
+  const { patchMemory } = await import(`data:text/javascript;base64,${adapter.toString("base64")}`);
+  const patchedMemory = patchMemory(await readFile(join(source, memoryPlugin), "utf8"));
   await mkdir(destination);
   for (const entry of await readdir(source)) {
     await cp(join(source, entry), join(destination, entry), { recursive: true, force: false, errorOnExist: true });
@@ -244,6 +262,9 @@ export async function stageOverlay(sourcePath, destinationPath) {
   const target = join(destination, plugin);
   await checkPluginParents(destination, "Staged");
   if (!(await lstat(target)).isFile()) throw new Error("Staged task plugin is not a regular file");
+  const memoryTarget = join(destination, memoryPlugin);
+  if (!(await lstat(memoryTarget)).isFile()) throw new Error("Staged memory plugin is not a regular file");
+  await writeFile(memoryTarget, patchedMemory);
   await writeFile(target, patched);
   for (const [sourceName, targetName = sourceName] of runtimeFiles) {
     await cp(fileURLToPath(new URL(sourceName, import.meta.url)), join(dirname(target), targetName), { errorOnExist: true, force: false });

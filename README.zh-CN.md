@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-为 [OmO Native](https://omo.dev/) 提供 **八个扩展**：整理终端侧栏、复用提示词、调整模型路由，还能把外部 ACP agent 派进 OmO 的 Task 和 DAG。
+为 [OmO Native](https://omo.dev/) 提供 **九个扩展**：整理终端侧栏、复用提示词、调整模型路由、按对话暂停记忆，还能把外部 ACP agent 派进 OmO 的 Task 和 DAG。
 
 [安装](#install) · [功能卡片](#features) · [Web 兼容性](#web) · [ACP 配置](#acp) · [CLI 与 RPC](#interfaces) · [测试](#tests)
 
@@ -15,7 +15,7 @@
 omo install git:github.com/NekoCCN/extra-omo-extension
 ```
 
-重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的八个扩展。想用 ACP 的话，按下面的步骤单独配置。
+重启 OmO，或在空闲会话里运行 `/reload`，就能加载 [`package.json`](package.json) 里的扩展。外部派工和单对话记忆开关都需要下文的暂存运行时。
 
 只想开一个扩展？在 `settings.json` 的包配置里填它的路径：
 
@@ -72,6 +72,7 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 | --- | --- |
 | [`planning-guide`](extensions/planning-guide/index.js) | 用 `/mode` 切换 **OmO**、**Standard**、**Bot**；用 [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes) 独立启动 `liner`、`chat`、`pure`、`purechat`。 |
 | [`herdr-status`](extensions/herdr-status/index.js) | 在 Herdr 终端 pane 内应用已安装的 `sakura-nocturne`，不用斜杠命令或 RPC，也不会修改全局主题。 |
+| [`session-memory`](docs/interfaces.md#session-memory) | `/session-memory off` 只暂停当前对话的长期记忆，`status` 查状态，`on` 恢复。需配套暂存运行时。**不是无痕模式**：聊天记录仍会保存。 |
 
 <a id="web"></a>
 ## OmO Web 兼容性
