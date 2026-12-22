@@ -14,7 +14,7 @@ import { trackInputs, withHandoff } from "./handoff.js";
  *     getHeader(): {spawnedBy?: object} | undefined,
  *     getSessionId(): string,
  *     getSessionFile?(): string | undefined,
- *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown, collaboration?: string},
+ *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown},
  *       content?: unknown, timestamp?: string}[]>,
  *   },
  *   hasUI?: boolean, mode?: string,
@@ -39,7 +39,7 @@ import { trackInputs, withHandoff } from "./handoff.js";
  *     execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, update: unknown,
  *       ctx: SessionContext): Promise<unknown>,
  *   }): void,
- *   appendEntry(customType: string, data: {sessionId: string, mode: Mode, collaboration?: string}): void,
+ *   appendEntry(customType: string, data: {sessionId: string, mode: Mode}): void,
  *   executeTool(name: string, args: Record<string, unknown>, options: {signal: AbortSignal | undefined}):
  *     Promise<unknown>,
  *   getActiveTools(): string[], getAllTools(): {name: string}[], setActiveTools(names: string[]): void,
@@ -63,13 +63,11 @@ function isMode(value) {
 
 export const MODE_OPTIONS = [
   { value: "omo", blurb: "planning checkpoint + orchestration" },
-  { value: "standard", blurb: "direct work, no orchestration overlay" },
+  { value: "standard", blurb: "OmO tools without mode guidance" },
   { value: "bot", blurb: "delegate edits and shell to native tasks" },
   ...RESTRICTED_MODES.map((value) => ({ value, blurb: {
-    liner: "no native tasks or hooks",
-    chat: "read/search tools only",
-    pure: "no hooks, MCP, or skills",
-    purechat: "read/search only; no hooks, MCP, or skills",
+    senpi: "native tools without OmO features",
+    chat: "questions and read-only search",
   }[value] })),
 ];
 const modeValues = MODE_OPTIONS.map(({ value }) => value);
@@ -88,29 +86,25 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   const pinnedMode = launchModeFromEnv(env);
   /** @type {Mode} */
   let mode = "omo";
-  let planning = false;
   /** @type {ContextMessage | undefined} */
   let liveUsage;
   const bot = pinnedMode ? undefined : botPolicy(pi, () => mode === "bot");
 
   /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
   function modeOperation(input, ctx) {
-    requireFields(input, ["value", "collaboration"]);
-    const { value, collaboration } = input;
-    if (collaboration !== undefined && (value !== "standard" || collaboration !== "plan")) {
-      throw new CommandError("invalid_arguments", "Only standard accepts collaboration: plan (advisory only).");
-    }
+    requireFields(input, ["value"]);
+    const { value } = input;
     if (value !== undefined && (typeof value !== "string" || !modeValues.includes(value))) {
       throw new CommandError("invalid_arguments", `Expected value to be one of: ${modeValues.join(", ")}.`);
     }
-    return selectMode(value, ctx, collaboration === "plan");
+    return selectMode(value, ctx);
   }
 
-  /** @param {string | undefined} value @param {SessionContext} ctx @param {boolean} [plan] */
-  function selectMode(value, ctx, plan = false) {
+  /** @param {string | undefined} value @param {SessionContext} ctx */
+  function selectMode(value, ctx) {
     const previous = pinnedMode ?? mode;
-    if (value === undefined || (value === previous && planning === plan)) {
-      return { mode: previous, previous, changed: false, ...(planning ? { collaboration: "plan", advisory: true } : {}) };
+    if (value === undefined || value === previous) {
+      return { mode: previous, previous, changed: false };
     }
     if (ctx.sessionManager.getHeader()?.spawnedBy) {
       throw new CommandError("unsupported", "Mode changes are not available in a spawned session.");
@@ -120,18 +114,17 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
       return { mode: previous, previous, changed: false, restartRequired: true, requestedMode: value,
         ...(sessionFile ? { sessionFile } : {}) };
     }
-    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value, ...(plan ? { collaboration: "plan" } : {}) });
+    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
     mode = value;
-    planning = plan;
     bot?.sync();
-    return { mode: value, previous, changed: true, ...(plan ? { collaboration: "plan", advisory: true } : {}) };
+    return { mode: value, previous, changed: true };
   }
 
   /** @param {string | undefined} value @param {SessionContext} ctx */
   function selectAndNotify(value, ctx) {
     const result = selectMode(value, ctx);
     if (!result.restartRequired) {
-      ctx.ui.notify(`Session mode: ${result.mode}${planning ? " (Plan, advisory only)" : ""}`, "info");
+      ctx.ui.notify(`Session mode: ${result.mode}`, "info");
       return;
     }
     const { requestedMode, sessionFile } = result;
@@ -190,7 +183,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   });
 
   if (pinnedMode) {
-    if (pinnedMode === "chat" || pinnedMode === "purechat") {
+    if (pinnedMode === "chat") {
       // The TUI's !command and the equivalent RPC request bypass the model tool registry.
       pi.on("user_bash", () => ({ result: {
         output: `Shell commands are disabled in ${pinnedMode} mode.`,
@@ -213,7 +206,6 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     const saved = entries.findLast((entry) =>
       entry.type === "custom" && entry.customType === modeEntry && entry.data?.sessionId === sessionId);
     mode = isMode(saved?.data?.mode) ? saved.data.mode : "omo";
-    planning = mode === "standard" && saved?.data?.collaboration === "plan";
     bot.sync();
   });
 
@@ -222,8 +214,8 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     if (mode === "omo" && event.trigger !== "prompt") return;
     if (mode === "bot" && !event.preview) bot.background = event.trigger !== "prompt";
     return {
-      systemPrompt: modePrompt(event, ctx.agentDir, mode, planning, guidance),
-      systemPromptCache: "stable",
+      systemPrompt: modePrompt(event, ctx.agentDir, mode, guidance),
+      systemPromptCache: mode === "standard" ? "volatile" : "stable",
     };
   }, { previewSafe: true, runLast: true });
 

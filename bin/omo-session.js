@@ -48,7 +48,7 @@ export async function runRestrictedSession(executable, mode, args, env = process
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { mode, args } = splitSessionMode(process.argv.slice(2));
-    if (!mode) throw new Error("Usage: omo-session --session-mode <liner|chat|pure|purechat> [OmO options]");
+    if (!mode) throw new Error("Usage: omo-session --session-mode <senpi|chat> [OmO options]");
     process.exitCode = await runRestrictedSession(process.env.OMO_EXT_OMO || "omo", mode, args);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

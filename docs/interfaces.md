@@ -100,18 +100,20 @@ inference opt-in is `verify:true` with `confirm:true` for a named role on
 
 ## Restricted session modes
 
-`/mode` lists `liner`, `chat`, `pure`, and `purechat` alongside the existing
-live modes. Start a dedicated process with `omo-session --session-mode <mode>`
+The five choices are `omo`, `standard`, `bot`, `senpi`, and `chat`. The first
+three switch live. Start either of the last two with `omo-session --session-mode <mode>`
 (or `omo --session-mode <mode>` when using the integrated local launcher).
 To keep a conversation, close its current instance first and pass its file
 with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
 
 | Mode | Agent tools | Startup |
 | --- | --- | --- |
-| `liner` | Normal built-in tools except `eval`; no native Task, DAG, workpool or ACP dispatch | No command hooks or rule hooks; native MCP and ordinary skills remain available |
-| `chat` | Only `read`, `grep`, `find`, `ls`, `web_search`, `webfetch` where registered; direct shell input is also refused | Native hooks, MCP and ordinary skills can load |
-| `pure` | Ordinary built-in coding tools, including shell and editing | No MCP, Skills, command hooks or rule hooks |
-| `purechat` | Same read/search ceiling and shell refusal as `chat` | Same startup restrictions as `pure` |
+| `senpi` | Stock coding tools, including shell and editing; no OmO task engine, ACP dispatch or memory | No MCP, Skills, command hooks or rule hooks |
+| `chat` | Only `read`, `grep`, `find`, `ls`, `web_search`, `webfetch` and the registered question tool (`request_user_input` or `ask_user_question`); direct shell input is refused | Same isolation as `senpi` |
+
+The CLI still accepts the retired launch arguments `pure` and `purechat` for
+`senpi` and `chat`. Legacy `liner` retains its old no-eval, no-task ceiling
+with native MCP and skills. These arguments are not selectable mode values.
 
 These dedicated launches bypass the ACP overlay and automatic user extensions.
 OmO's optional plugin is disabled, including its task engine and bundled
@@ -120,8 +122,8 @@ hooks and use a private copy of startup settings; changes to that copy are not
 saved to your original configuration. This is a session policy, not an OS sandbox.
 
 Entering or leaving a restricted mode does not hot-reload resources or change
-the current session journal. `/mode --json {"value":"purechat"}` from OmO
-returns `{"mode":"omo","previous":"omo","changed":false,"restartRequired":true,"requestedMode":"purechat"}`
+the current session journal. `/mode --json {"value":"chat"}` from OmO
+returns `{"mode":"omo","previous":"omo","changed":false,"restartRequired":true,"requestedMode":"chat"}`
 in the receipt's `result`, plus `sessionFile` when a saved file is available.
 To return to a normal mode, reopen without `--session-mode`, then use `/mode`.
 
@@ -170,9 +172,13 @@ node bin/omo-ext.js prompts --data '{"action":"list"}' --json
 ## Configuration operations
 
 - **Mode:** `{}` shows the current mode; `{"value":"standard"}` sets it.
-  `{"value":"standard","collaboration":"plan"}` requests investigation and a plan before execution.
-  The response includes `collaboration:"plan"` and `advisory:true`: this is a prompt, not a sandbox.
-  Select `standard` without `collaboration` to exit. Other modes reject this option.
+  `omo` adds orchestration guidance. `standard` retains the same tools without
+  the OmO mode prompt. Standard removes the known stock opener and fixed
+  reporting cadence, retaining role hints for dispatch questions and the reload
+  note for configuration questions. Tool contracts, explicit user prompts,
+  project policy and authorization rules still apply. Previous Plan journal
+  entries reopen as plain Standard; `collaboration` is no longer accepted.
+  On stdio, use a durable session ID to persist settings before the first turn.
   The saved choice belongs to that session. A spawned session cannot change
   it. Bot narrows active tools, rejects late by-name calls outside its dispatch
   and inspection policy, and alone exposes `run_workflow` for native DAGs.
@@ -187,7 +193,7 @@ node bin/omo-ext.js prompts --data '{"action":"list"}' --json
   boundary; edited inputs and unverified RPC text are not restored. A session
   memory pause suppresses the supplement; resuming starts a new history
   window. Neither action removes ordinary Native history or changes what
-  Native itself retains. Pinned profiles have no handoff or Plan overlay.
+  Native itself retains. Pinned profiles have no handoff overlay.
 - **Compaction:** `{}` or `{"action":"show"}` reports the current model's
   user settings and token boundary. `preview` and `set` take an integer
   `percent`, from 40 to the model's adaptive baseline. `set` and `reset`

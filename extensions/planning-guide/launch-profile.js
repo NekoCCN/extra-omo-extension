@@ -3,11 +3,11 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { getNodeValue, parseTree } from "jsonc-parser";
 
-export const RESTRICTED_MODES = Object.freeze(["liner", "chat", "pure", "purechat"]);
+export const RESTRICTED_MODES = Object.freeze(["senpi", "chat"]);
 const MODE_ENV = "OMO_RESTRICTED_SESSION_MODE";
 const AGENT_DIR_ENVS = ["OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR"];
 const SESSION_DIR_ENV = "OMO_CODING_AGENT_SESSION_DIR";
-export const READ_TOOLS = Object.freeze(["read", "grep", "find", "ls", "web_search", "webfetch"]);
+export const READ_TOOLS = Object.freeze(["read", "grep", "find", "ls", "web_search", "webfetch", "request_user_input", "ask_user_question"]);
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
 
 // Deliberately allow only the single-session options whose parsing we know. In particular, unknown
@@ -29,6 +29,9 @@ const STOCK_COMMANDS = new Set([
 
 export function launchModeFromEnv(env = process.env) {
   const mode = env[MODE_ENV];
+  // Legacy launchers must never fall through to the full OmO mode.
+  if (mode === "purechat") return "chat";
+  if (mode === "pure" || mode === "liner") return "senpi";
   return RESTRICTED_MODES.includes(mode) ? mode : undefined;
 }
 
@@ -96,15 +99,16 @@ function resolveHomePath(path, home, base = process.cwd()) {
  * Prepare a dedicated stock OmO launch, never an attach or an ACP overlay. Supply extensionPath
  * only from the trusted launcher, never from user argv. Always call cleanup after the process exits.
  * The read/search ceiling applies to the model's tool registry. The planning guide blocks the
- * separate user-facing Bash input in both read-only modes. --no-approve skips project settings,
+ * separate user-facing Bash input in Chat. --no-approve skips project settings,
  * permissions and resources. Session storage defaults to this cwd's original bucket;
  * cross-project session discovery may require an explicit --session path. Snapshot changes are
  * not written back to the user's original settings or auth.
  */
 export function prepareLaunchProfile(mode, args, env, { extensionPath } = {}) {
-  if (!RESTRICTED_MODES.includes(mode)) throw new Error(`Invalid restricted session mode: ${mode}.`);
-  const noSkills = mode === "pure" || mode === "purechat";
-  const readOnly = mode === "chat" || mode === "purechat";
+  const selected = launchModeFromEnv({ [MODE_ENV]: mode });
+  if (!selected) throw new Error(`Invalid restricted session mode: ${mode}.`);
+  const noSkills = mode !== "liner"; // Preserve the old CLI profile without exposing a sixth choice.
+  const readOnly = selected === "chat";
   const end = args.indexOf("--");
   const before = args.slice(0, end === -1 ? args.length : end);
   const after = end === -1 ? [] : args.slice(end);
@@ -121,18 +125,17 @@ export function prepareLaunchProfile(mode, args, env, { extensionPath } = {}) {
   }
   if (readOnly) policy.push("--tools", READ_TOOLS.join(","));
   if (mode === "liner") policy.push("--exclude-tools", "eval");
-  if (mode !== "chat") policy.push("--no-approve");
+  policy.push("--no-approve");
   if (noSkills) policy.push("--no-skills");
 
   // On stock 5.1.99 CLI extension flags are applied AFTER extension registration. In real
   // startups --no-omo-task is rejected and --omo-senpi-task-disabled leaves the task engine live.
   // The product's startup env gate is the only verified way to stop those registrations, their
   // RPC aliases and the product's bundled skills. It also removes OmO's default MCP registrations
-  // (native MCP is still available in chat/liner) and pure's in-process OmO task components.
-  const childEnv = { ...env, [MODE_ENV]: mode, OMO_SENPI_DISABLED: "1" };
+  // (native MCP is still available in legacy liner) and pure's in-process OmO task components.
+  const childEnv = { ...env, [MODE_ENV]: selected, OMO_SENPI_DISABLED: "1" };
   delete childEnv.OMO_EXTERNAL_SUBAGENTS_MANIFEST;
   const preparedArgs = [...before, ...policy, ...after];
-  if (mode === "chat") return { args: preparedArgs, env: childEnv, cleanup() {} };
 
   const home = env.HOME || env.USERPROFILE || homedir();
   const originalAgent = AGENT_DIR_ENVS.map((name) => env[name]?.trim()).find(Boolean);

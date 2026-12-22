@@ -140,7 +140,9 @@ test("standard removes owned global directives without touching approval, unrela
   await session.mode("standard");
   const source = [
     "# Local instructions", "Keep me.",
-    "## OMO Native subagents", "- Prefer `technical-writing` whenever possible.",
+    "## OMO Native subagents",
+    "- Choose a role or category by its own description. Use its configured routing and reasoning by default. Apply the same scope and action authorization rules to every dispatch; the role, category, model, and Thinking level do not add a separate approval requirement.",
+    "- Prefer `technical-writing` whenever possible.",
     "- Before starting or resuming an Astra subagent, require approval.",
     "## OMO planning and orchestration: mass-ulw first for DAG work", "Global workflow directive.",
     "### Stage exit criteria", "Global stage directive.",
@@ -157,6 +159,8 @@ test("standard removes owned global directives without touching approval, unrela
     systemPromptOptions: { contextFiles: [global, project] },
   });
   const globalPart = result.systemPrompt.split("\n\n## Project Context\n\n")[0];
+  expect(globalPart).not.toContain("Choose a role or category");
+  expect(globalPart).toContain("Apply the same scope and action authorization rules");
   expect(globalPart).not.toContain("Global workflow directive.");
   expect(globalPart).not.toContain("Global stage directive.");
   expect(globalPart).not.toContain("Global route directive.");

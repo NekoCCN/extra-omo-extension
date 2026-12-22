@@ -70,7 +70,7 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 
 | 扩展 | 在 Native 中试一试 |
 | --- | --- |
-| [`planning-guide`](extensions/planning-guide/index.js) | 用 `/mode` 切换 **OmO**、**Standard**、**Bot**；用 [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes) 独立启动 `liner`、`chat`、`pure`、`purechat`。 |
+| [`planning-guide`](extensions/planning-guide/index.js) | 用 `/mode` 切换 **OmO**、**Standard**、**Bot**；用 [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes) 独立启动 `senpi`、`chat`。 |
 | [`herdr-status`](extensions/herdr-status/index.js) | 在 Herdr 终端 pane 内应用已安装的 `sakura-nocturne`，不用斜杠命令或 RPC，也不会修改全局主题。 |
 | [`session-memory`](docs/interfaces.md#session-memory) | `/session-memory off` 只暂停当前对话的长期记忆，`status` 查状态，`on` 恢复。需配套暂存运行时。**不是无痕模式**：聊天记录仍会保存。 |
 
@@ -97,7 +97,7 @@ Web 指南的集成证据基于 Native 5.1.99；更早未改动的 Web 0.1.23 �
 
 `/prompts` 和 `planning-guide` 可以独立加载。`/mode` 仍控制内置规划指引，不会改变你保存的提示词。机器调用见 [RPC 示例](docs/interfaces.md#prompt-library)。
 
-Standard 使用简短的任务提示。[规划提示](docs/interfaces.md#configuration-operations)要求模型先调查并交付计划，**不会限制写入权限**。只读工作请独立启动 `chat` 或 `purechat`。在支持的压缩分支里，三种实时模式能补充最多三条符合条件的近期用户原话摘录及有限的任务状态。历史记录不构成授权。补充机制跳过暂停记忆的时段，不删除日志，也无法重建全部早期要求。
+`omo` 提供编排引导；`standard` 保留同一套工具，不加模式提示；`bot` 委派执行。`senpi` 保留原生编码工具，不加载 OmO 增强；`chat` 仅允许提问、本地只读检索和网络检索。在支持的压缩分支里，三种实时模式能补充最多三条符合条件的近期用户原话摘录及有限的任务状态。历史记录不构成授权。补充机制跳过暂停记忆的时段，不删除日志，也无法重建全部早期要求。
 
 <a id="acp"></a>
 ## 把 ACP agent 当子代理派工

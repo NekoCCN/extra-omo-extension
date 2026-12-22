@@ -7,7 +7,7 @@ import { launchModeFromEnv, prepareLaunchProfile, RESTRICTED_MODES } from "./lau
 
 const marker = "OMO_RESTRICTED_SESSION_MODE";
 const planningGuide = fileURLToPath(new URL("./index.js", import.meta.url));
-const readTools = "read,grep,find,ls,web_search,webfetch";
+const readTools = "read,grep,find,ls,web_search,webfetch,request_user_input,ask_user_question";
 const bytes = (dir, name) => readFileSync(join(dir, name), "utf8");
 const settings = (dir) => JSON.parse(bytes(dir, "settings.json"));
 
@@ -18,7 +18,7 @@ async function fixture(run) {
 }
 
 test("the environment marker describes an explicitly selected process mode", () => {
-  expect(RESTRICTED_MODES).toEqual(["liner", "chat", "pure", "purechat"]);
+  expect(RESTRICTED_MODES).toEqual(["senpi", "chat"]);
   expect(launchModeFromEnv({})).toBeUndefined();
   expect(launchModeFromEnv({ [marker]: "standard" })).toBeUndefined();
   expect(launchModeFromEnv({ [marker]: "CHAT" })).toBeUndefined();
@@ -27,7 +27,7 @@ test("the environment marker describes an explicitly selected process mode", () 
   expect(() => prepareLaunchProfile("standard", [], {})).toThrow(/mode/i);
 });
 
-test("chat uses the exact native tool allowlist, with no hook, skill, or MCP isolation", () => {
+test("chat uses the exact native tool allowlist, with hook, skill, and MCP isolation", () => {
   const env = { [marker]: "pure", HOME: "/home/example", OMO_CODING_AGENT_DIR: "/canonical", OMO_EXTERNAL_SUBAGENTS_MANIFEST: "/overlay/manifest" };
   const initial = ["--mode", "rpc", "--session", "/existing.jsonl", "--", "--attach", "--tools=write"];
   const profile = prepareLaunchProfile("chat", initial, env, { extensionPath: planningGuide });
@@ -36,9 +36,10 @@ test("chat uses the exact native tool allowlist, with no hook, skill, or MCP iso
   expect(profile.args.slice(0, separator)).toContain("--no-extensions");
   expect(profile.args[profile.args.indexOf("--tools") + 1]).toBe(readTools);
   expect(profile.args[profile.args.indexOf("--extension") + 1]).toBe(planningGuide);
-  expect(profile.args).not.toContain("--no-approve");
-  expect(profile.args).not.toContain("--no-skills");
-  expect(profile.env).toMatchObject({ [marker]: "chat", OMO_CODING_AGENT_DIR: "/canonical", OMO_SENPI_DISABLED: "1" });
+  expect(profile.args).toContain("--no-approve");
+  expect(profile.args).toContain("--no-skills");
+  expect(profile.env.OMO_CODING_AGENT_DIR).not.toBe("/canonical");
+  expect(profile.env).toMatchObject({ [marker]: "chat", OMO_SENPI_DISABLED: "1" });
   expect(profile.env.OMO_EXTERNAL_SUBAGENTS_MANIFEST).toBeUndefined();
   expect(env[marker]).toBe("pure");
   expect(initial).toHaveLength(7);
@@ -55,7 +56,7 @@ test("conflicting or host-opening arguments fail closed, including attached valu
   expect(() => prepareLaunchProfile("chat", ["--session", "--", "--extension", "evil.js"], {})).toThrow(/value/i);
   expect(() => prepareLaunchProfile("chat", ["--mode", "json"], {})).toThrow(/mode/i);
   expect(() => prepareLaunchProfile("chat", [], {}, { extensionPath: "/some/other/index.js" })).toThrow(/planning-guide/);
-  for (const mode of ["pure", "purechat"]) {
+  for (const mode of ["senpi", "chat", "pure", "purechat"]) {
     expect(() => prepareLaunchProfile(mode, ["--skill", "/canary/SKILL.md"], {})).toThrow(/skill/i);
   }
 });
@@ -97,7 +98,7 @@ test("pure modes snapshot only needed state, disable every shipped skill contrib
   }
   mkdirSync(join(agent, "skills"));
 
-  for (const mode of ["pure", "purechat"]) {
+  for (const mode of ["senpi", "chat", "pure", "purechat"]) {
     const requested = join(home, "preferred-sessions");
     const profile = prepareLaunchProfile(mode, ["--mode", "rpc", "--"], { HOME: home,
       OMO_CODING_AGENT_DIR: agent, SENPI_CODING_AGENT_DIR: "/ignored", PI_CODING_AGENT_DIR: "/also-ignored",
@@ -106,8 +107,8 @@ test("pure modes snapshot only needed state, disable every shipped skill contrib
     try {
       expect(profile.args).toEqual(expect.arrayContaining(["--no-approve", "--no-extensions", "--no-skills"]));
       expect(profile.env.OMO_SENPI_DISABLED).toBe("1");
-      expect(profile.args.includes("--tools")).toBe(mode === "purechat");
-      if (mode === "purechat") expect(profile.args[profile.args.indexOf("--tools") + 1]).toBe(readTools);
+      expect(profile.args.includes("--tools")).toBe(mode === "purechat" || mode === "chat");
+      if (mode === "purechat" || mode === "chat") expect(profile.args[profile.args.indexOf("--tools") + 1]).toBe(readTools);
       expect(profile.args.at(-1)).toBe("--");
       expect(dir).not.toBe(agent);
       expect(profile.env.PI_CODING_AGENT_DIR).toBe(dir);

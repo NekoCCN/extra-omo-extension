@@ -69,7 +69,7 @@ The diagrams illustrate the workflows; they are not screenshots.
 
 | Extension | Try it in Native |
 | --- | --- |
-| [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, and **Bot** with `/mode`. Start `liner`, `chat`, `pure`, or `purechat` separately with [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
+| [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, and **Bot** with `/mode`. Start `senpi` or `chat` separately with [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
 | [`herdr-status`](extensions/herdr-status/index.js) | Use the installed `sakura-nocturne` theme in a Herdr terminal pane without changing the global theme. No slash command or RPC is needed. |
 | [`session-memory`](docs/interfaces.md#session-memory) | Pause long-term memory for one conversation with `/session-memory off`. Check `status` or resume with `on`. Requires the matching staged runtime. **Not incognito:** chat history is still saved. |
 
@@ -96,7 +96,7 @@ Open `/prompts` to add or edit a reusable prompt. New entries are saved disabled
 
 `/prompts` is independent of `planning-guide`: you can load either on its own. `/mode` still controls the built-in planning guidance, not your saved prompts. See the [RPC examples](docs/interfaces.md#prompt-library).
 
-Standard uses a short task prompt. [Plan guidance](docs/interfaces.md#configuration-operations) asks for investigation and a plan, **not** a write restriction. For read-only work launch `chat` or `purechat`. On supported compacted branches, the three live modes can recover up to three recent eligible user quotes and bounded task status. History is not authorization. The handoff skips paused memory periods, does not erase logs, and cannot reconstruct every earlier instruction.
+`omo` adds orchestration guidance. `standard` keeps the tools without adding a mode prompt. `bot` delegates execution. Launch `senpi` for stock coding tools without OmO, or `chat` for questions and read-only local and web search. On supported compacted branches, the three live modes can recover up to three recent eligible user quotes and bounded task status. History is not authorization. The handoff skips paused memory periods, does not erase logs, and cannot reconstruct every earlier instruction.
 
 <a id="acp"></a>
 ## Run an ACP agent as a subagent
