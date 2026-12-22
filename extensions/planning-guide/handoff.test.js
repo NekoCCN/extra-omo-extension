@@ -149,6 +149,46 @@ test("an off/on cycle never recovers private text from compaction, including aft
   expect(summary.summary).not.toContain("PRIVATE_OFF_PERIOD");
 });
 
+test("a post-resume todo snapshot cannot reintroduce paused tasks", async () => {
+  const a = host();
+  const todo = { type: "custom", customType: "senpi.todo-state", data: { phases: [{ tasks: [{ content: "PRIVATE_TODO", status: "pending" }] }] } };
+  a.append({ type: "custom", customType: memory, data: { sessionId: "root", paused: true } });
+  a.append(todo);
+  a.append({ type: "custom", customType: memory, data: { sessionId: "root", paused: false } });
+  await a.input(revision);
+  a.append(todo);
+  const [summary] = await a.projection(a.compact());
+  expect(summary.summary).toContain(revision);
+  expect(summary.summary).not.toContain("PRIVATE_TODO");
+});
+
+test("unverified interactive templates and inherited task status are not user history", async () => {
+  const parent = host();
+  await parent.input("Parent");
+  parent.append({type:"custom_message", customType:"senpi-task.completion", details:[{task_id:"st_abcd1234",status:"completed"}]});
+  const a = host(parent.entries, "fork");
+  await a.input(revision);
+  await a.input("template", {source:"interactive",final:"TRANSFORMED_TEMPLATE"});
+  const [summary] = await a.projection(a.compact());
+  expect(summary.summary).toContain(revision);
+  expect(summary.summary).not.toMatch(/st_abcd1234|TRANSFORMED_TEMPLATE/);
+});
+
+test.each([true,false])("off-branch and foreign privacy markers do not suppress new inputs: fork=%s", async fork => {
+  const parent = host();
+  const before = await parent.input("Before");
+  parent.append({ type: "custom", customType: memory, data: {sessionId:"root",paused:true} });
+  const a = fork ? host(parent.entries,"fork") : parent;
+  if (!fork) {
+    a.append({ type:"custom",customType:memory,data:{sessionId:"root",paused:false} });
+    a.branchAt(before.id);
+  }
+  await a.input(revision);
+  const [summary] = await a.projection(a.compact());
+  expect(summary.summary).toContain(revision);
+  expect(summary.summary).not.toContain("Before");
+});
+
 test("the handoff keeps bounded quotes and only typed native task status fields", async () => {
   const a = host();
   await a.input(`Earlier constraints ${"x".repeat(10000)} UNBOUNDED_TAIL`);
