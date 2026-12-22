@@ -3,13 +3,15 @@ import { cp, lstat, mkdir, readdir, readFile, realpath, symlink, writeFile } fro
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const version = "5.1.108";
-const expectedHash = "8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a";
+const taskHashes = new Map([
+  ["5.1.164", "15e52f8145444b0cb35f9cae2516e4b66256118207ceeb514420f03b7d9fd6d7"],
+  ["5.1.108", "8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a"],
+]);
 const plugin = "plugin/extensions/omo-task.js";
 const memoryPlugin = "plugin/extensions/omo.js";
 // Web hashes stage.js separately from the four bridge files. Update this pin
 // with every reviewed adapter change so both overlay caches are invalidated.
-const adapterHash = "8ca44e074c3cb6fe087512769debc5d3d9da1b169b58b943f847dbe686ac1c04";
+const adapterHash = "26458ebe8d087ee4b58c79606e04273aa44f1471e30f1d636dd034b30a367939";
 
 async function verifiedAdapter() {
   const bytes = await readFile(new URL("../session-memory/adapter.js", import.meta.url));
@@ -48,15 +50,39 @@ export async function getOverlayPatchFingerprint() {
   return hashEntries([["stage.js", fileURLToPath(import.meta.url)], ...runtimeEntries(bridgePath)]);
 }
 
-function replaceOnce(source, anchor, replacement) {
-  const index = source.indexOf(anchor);
-  if (index < 0 || source.indexOf(anchor, index + anchor.length) !== -1) {
-    throw new Error(`OMO ${version} staging anchor missing or ambiguous: ${anchor}`);
-  }
-  return source.slice(0, index) + replacement + source.slice(index + anchor.length);
-}
+// Shared patch fragments use 108's identifiers. Translate only the fragments,
+// never the native bundle; the version/hash pair and exact anchors are mandatory.
+const symbols164 = {
+  A7: "fte", Hse: "Cde", eU: "iB", a3: "L4", B0: "k2", Qu: "ec",
+  C7: "_te", aue: "Vce", lue: "Qce", pie: "cse", Vie: "Zse", fue: "npe",
+  Nue: "Ipe", Os: "Ps", t3: "M4", DJ: "dV", kw: "mb", Cce: "Ife",
+  tw: "Zk", $k: "wk", Mk: "Ek", Ok: "Sk", OX: "a1", A3: "d6",
+  Ve: "et", ie: "de", rt: "at", ye: "Se", st: "ut", _A: "bP",
+  R4: "c5", P4: "u5", Mce: "bfe", uM: "Oy", Q2: "P4", WX: "b1",
+  v0: "Z1", hae: "ile", rU: "aB", jz: "zU", Rz: "DU", Nz: "LU",
+  nU: "sB", w3: "e6", x3: "i6", T1: "s3", yX: "V0", F4: "y5",
+  Ob: "IS", j7: "kte", M9: "v7", Ne: "Le", Oe: "Ce", pue: "tpe",
+  vue: "spe", Cz: "qU", Sz: "$U", L9: "S7", M7: "vte", _w: "pb",
+  R7: "gte", D7: "wte", N7: "yte", z7: "xte", due: "Yce", Yae: "Fle",
+  w: "k", O: "P",
+};
 
-function patch(source) {
+function patch(source, version) {
+  const is164 = version === "5.1.164";
+  function translate(fragment) {
+    return fragment.replace(/[A-Za-z_$][\w$]*/g, id => Object.hasOwn(symbols164, id) ? symbols164[id] : id);
+  }
+  function replaceOnce(source, anchor, replacement) {
+    if (is164) {
+      anchor = translate(anchor);
+      replacement = translate(replacement);
+    }
+    const index = source.indexOf(anchor);
+    if (index < 0 || source.indexOf(anchor, index + anchor.length) !== -1) {
+      throw new Error(`OMO ${version} staging anchor missing or ambiguous: ${anchor}`);
+    }
+    return source.slice(0, index) + replacement + source.slice(index + anchor.length);
+  }
   let result = `import { createBridge as __omoExternalBridge, withAcpDagModels as __omoAcpDagModels, quoteExternalAssistantLog as __omoQuoteExternalAssistantLog } from "./external-subagents-runtime.js";\nconst __omoExternalTask = e => typeof e?.model==="string"&&e.model.startsWith("external-task/");\nconst __failedAcpTask = e => e.status==="error"&&__omoExternalTask(e)&&/^\\[ACP_[A-Z_]+\\]/.test(e.error_message??"");\n${source}`;
   const factory = "E=e.runnerFactories??Nue,$=()=>s.modelRegistry()";
   // The bridge wraps the runner before t3, so resolve the same native
@@ -176,8 +202,9 @@ function patch(source) {
     'Cz({category:e.category,agentType:e.subagent_type,resolvedModel:e.resolved_model,effectiveModel:e.effective_model,model:e.model})');
   result = replaceOnce(result, 'Cz({category:e.category,agentType:e.agent_type,resolvedModel:e.resolved_model,model:e.model})',
     'Cz({category:e.category,agentType:e.agent_type,resolvedModel:e.resolved_model,effectiveModel:e.effective_model,model:e.model})');
-  result = replaceOnce(result, '...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},status:t.status',
-    '...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},...void 0===t.effective_model?{}:{effective_model:t.effective_model},status:t.status');
+  const route = is164 ? "...void 0===t.route?{}:{route:t.route}," : "";
+  result = replaceOnce(result, `...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},${route}status:t.status`,
+    `...void 0===t.resolved_model?{}:{resolved_model:t.resolved_model},...void 0===t.effective_model?{}:{effective_model:t.effective_model},${route}status:t.status`);
   result = replaceOnce(result, 'if("agent"===e.kind){let t=Sz(e.agent);return void 0===e.model?`agent:${t}`:`agent:${t}(${Sz(e.model)})`}return`category:${Sz(e.category)}`',
     'if("agent"===e.kind){let t=Sz(e.agent);return void 0===e.model?`agent:${t}`:`agent:${t}(${Sz(e.model)})`}return void 0===e.model?`category:${Sz(e.category)}`:`category:${Sz(e.category)}(${Sz(e.model)})`');
   result = replaceOnce(result, 'eU(i.task_id,{name:i.name,taskSummary:i.task_summary,description:i.description,category:i.category,agentType:i.agent_type,resolvedModel:i.resolved_model,model:i.model}',
@@ -249,12 +276,15 @@ export async function stageOverlay(sourcePath, destinationPath) {
   await checkPluginParents(source, "Source");
   const original = await readFile(join(source, plugin));
   const hash = createHash("sha256").update(original).digest("hex");
-  if (packageInfo.version !== version || hash !== expectedHash) throw new Error(`OMO source version or task plugin hash does not match ${version}`);
-  const patched = patch(original.toString("utf8"));
+  const { version } = packageInfo;
+  if (packageInfo.name !== "omo-ai" || taskHashes.get(version) !== hash) {
+    throw new Error(`OMO source version or task plugin hash does not match ${version}`);
+  }
+  const patched = patch(original.toString("utf8"), version);
   // Import exactly the bytes verified above, without reopening the path.
   const adapter = await verifiedAdapter();
   const { patchMemory } = await import(`data:text/javascript;base64,${adapter.toString("base64")}`);
-  const patchedMemory = patchMemory(await readFile(join(source, memoryPlugin), "utf8"));
+  const patchedMemory = patchMemory(await readFile(join(source, memoryPlugin), "utf8"), version);
   await mkdir(destination);
   for (const entry of await readdir(source)) {
     await cp(join(source, entry), join(destination, entry), { recursive: true, force: false, errorOnExist: true });

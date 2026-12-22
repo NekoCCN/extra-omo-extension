@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 import { patchMemory } from "./adapter.js";
 
 const source = process.env.OMO_SESSION_MEMORY_TEST_SOURCE ?? process.env.OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE;
+const version = source ? JSON.parse(await readFile(join(source, "package.json"), "utf8")).version : undefined;
+const is164 = version === "5.1.164";
 const native = source ? test : test.skip;
 const key = Symbol.for("extra-omo-extension.session-memory.v1");
 let dir, probe;
@@ -26,7 +28,10 @@ async function load() {
   const file = join(dir, "plugin/extensions/omo.js");
   const original = await readFile(file, "utf8");
   const patched = patchMemory(original);
-  await writeFile(file, `${patched}\nexport { Fce, L3, G7, T2, Bj, iV as Pending, QW as FactsQueue, X2, U9, Ore };
+  const exports = is164
+    ? "Qfe as Fce, k5 as L3, rne as G7, m4 as T2, uR as Bj, jQ as Pending, xH as FactsQueue, D4 as X2, T7 as prepare, zoe as Ore"
+    : "Fce, L3, G7, T2, Bj, iV as Pending, QW as FactsQueue, X2, U9, Ore";
+  await writeFile(file, `${patched}\nexport { ${exports} };
     export { SessionManager } from "@code-yeongyu/senpi";`);
   return { original, patched, ...await import(pathToFileURL(file).href) };
 }
@@ -34,8 +39,9 @@ async function load() {
 native("only the audited native source is accepted, once", async () => {
   const { original, patched } = await (probe ??= load());
   expect(() => patchMemory(patched)).toThrow(/memory/i);
-  expect(() => patchMemory(original.replace("function Fce(", "function Other("))).toThrow(/memory/i);
+  expect(() => patchMemory(original.replace(is164 ? "function Qfe(" : "function Fce(", "function Other("))).toThrow(/memory/i);
   expect(() => patchMemory(original + original)).toThrow(/memory/i);
+  expect(() => patchMemory(original, is164 ? "5.1.108" : "5.1.164")).toThrow(/memory/i);
 });
 
 async function session(id, entries = [], file) {
@@ -96,17 +102,38 @@ native("reflection and dream cannot acquire a raw journal even before the first 
   const id = "fork", file = "/parent.jsonl";
   const snapshot = { parentContextTokens: 5000, parentSessionFile: file };
   const model = { provider: "p", id: "m", contextWindow: 128000, cost: { input: 1, cacheRead: 0.1 } };
-  function route({ X2, U9 }, options, { trigger, snapshot }) {
+  let run = 0;
+  function route({ X2, U9, prepare }, options, { trigger, snapshot }) {
+    // 164 removed the fork selector. Exercise the real process spec without spawning.
+    if (is164) return X2({ conversationIds: [id], snapshot }, async () => {
+      const repo = join(dir, "worktree");
+      await mkdir(repo, { recursive: true });
+      const spec = await prepare({
+        run: { runId: `test-${++run}`, request: { trigger, conversationIds: [id], snapshots: [] } },
+        worktree: { dir: repo, commonConfigPath: join(repo, ".git/config") },
+        reflectionSessionsDir: join(dir, "runs"), model: "p/m", env: {}, senpiCommand: "omo",
+        skillsUsageSource: join(dir, "skills"), memoryUsageSource: join(dir, "usage"),
+        dreamStateSource: join(dir, "state"), systemTokenBudget: 30000, systemTokenTarget: 20000,
+      });
+      expect(spec.kind).toBe(trigger === "dream" ? "dream" : "reflection");
+      expect(spec.args).toContain("--session-dir");
+      expect(spec.args).not.toContain("--fork");
+      expect(JSON.stringify(spec)).not.toContain(file);
+      expect(await readFile(spec.paths.transcript, "utf8")).not.toMatch(/parent\.jsonl|PRIVATE/);
+      return [spec.args.includes("--fork") ? "fork" : "quick", options.resolveParentContextTokens, options.resolveParentSessionFile];
+    });
     return X2({ conversationIds: [id], snapshot }, () => [new U9(options).chooseLaunchRoute(
       { request: { trigger, snapshots: [] } }, { model: "p/m" }, { find: () => model }, model,
     ).route, options.resolveParentContextTokens(), options.resolveParentSessionFile()]);
   }
   const patched = await (probe ??= load());
-  const control = join(dir, "plugin/extensions/original.js");
-  await writeFile(control, `${patched.original}\nexport { Ple, X2, U9 };`);
-  const original = await import(pathToFileURL(control).href);
-  const options = original.Ple({ createRuntime: (_, opts) => opts }, {}).runtimeFor({ identity: id });
-  expect(route(original, options, { trigger: "dream", snapshot })).toEqual(["fork", 5000, file]);
+  if (!is164) {
+    const control = join(dir, "plugin/extensions/original.js");
+    await writeFile(control, `${patched.original}\nexport { Ple, X2, U9 };`);
+    const original = await import(pathToFileURL(control).href);
+    const options = original.Ple({ createRuntime: (_, opts) => opts }, {}).runtimeFor({ identity: id });
+    expect(route(original, options, { trigger: "dream", snapshot })).toEqual(["fork", 5000, file]);
+  }
 
   let a = await session(id, [], file);
   async function turn(trigger) {
@@ -120,7 +147,7 @@ native("reflection and dream cannot acquire a raw journal even before the first 
   try {
     // A launch can retain its resolved path across the entire pause.
     const first = await turn("dream");
-    const frozen = route(patched, a.runtime.options, { trigger: "settled", snapshot });
+    const frozen = await route(patched, a.runtime.options, { trigger: "settled", snapshot });
     await a.control("off");
     a.manager.appendMessage({ role: "user", content: "PRIVATE", timestamp: Date.now() });
     await a.control("on");

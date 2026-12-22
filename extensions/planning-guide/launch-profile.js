@@ -7,7 +7,7 @@ export const RESTRICTED_MODES = Object.freeze(["liner", "chat", "pure", "purecha
 const MODE_ENV = "OMO_RESTRICTED_SESSION_MODE";
 const AGENT_DIR_ENVS = ["OMO_CODING_AGENT_DIR", "SENPI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR"];
 const SESSION_DIR_ENV = "OMO_CODING_AGENT_SESSION_DIR";
-const READ_TOOLS = "read,grep,find,ls,web_search,webfetch";
+export const READ_TOOLS = Object.freeze(["read", "grep", "find", "ls", "web_search", "webfetch"]);
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
 
 // Deliberately allow only the single-session options whose parsing we know. In particular, unknown
@@ -119,7 +119,7 @@ export function prepareLaunchProfile(mode, args, env, { extensionPath } = {}) {
     }
     policy.push("--extension", extensionPath);
   }
-  if (readOnly) policy.push("--tools", READ_TOOLS);
+  if (readOnly) policy.push("--tools", READ_TOOLS.join(","));
   if (mode === "liner") policy.push("--exclude-tools", "eval");
   if (mode !== "chat") policy.push("--no-approve");
   if (noSkills) policy.push("--no-skills");

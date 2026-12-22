@@ -9,6 +9,8 @@ import { createBridge } from "./runtime.js";
 import { childFor } from "./external-subagents-child.js";
 
 const source = process.env.OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE;
+const version = source ? JSON.parse(await readFile(join(source, "package.json"), "utf8")).version : undefined;
+const is164 = version === "5.1.164";
 const baselineTest = source === undefined ? test.skip : test;
 const roots = [];
 afterEach(async () => {
@@ -33,16 +35,23 @@ async function loadNativeProbe() {
   const bundle = await readFile(join(dir, "omo-task.js"), "utf8");
   const probe = join(dir, "task-overlay-probe.js");
   // Exercise the pinned bundle's functions, not copies of their logic.
-  await writeFile(probe, `${bundle}
-    export { A7 as directMode, Hse as dagMode, jX as managedSpec, lpe as taskRpc,
+  const exports = is164 ? `fte as directMode, Cde as dagMode, m1 as managedSpec, Xfe as taskRpc,
+      r6 as recordChildEvent, bS as taskRecord, iB as progressView, K4 as observeModel,
+      v3 as createPool, Iie as dagRow, L4 as recoverChild, k2 as recoveryTranscript, V1 as createSendEngine,
+      G1 as createCancelControls, Nse as stopRunChildren, u9 as teardownHandle,
+      ec as canonicalCategory, _te as validateTarget, Vce as validateDagNodes, Qce as toDagDefinition,
+      cse as toDagRoute, Zse as canonicalDagNode, Nde as dagDispatchSpec, Lle as dagRecoverySpec,
+      h7 as batchItemDetail, npe as workflowHelp` : `A7 as directMode, Hse as dagMode, jX as managedSpec, lpe as taskRpc,
       I3 as recordChildEvent, Tb as taskRecord, eU as progressView, m3 as observeModel,
       L1 as createPool, Lne as dagRow, a3 as recoverChild, B0 as recoveryTranscript, _0 as createSendEngine,
       m0 as createCancelControls, Die as stopRunChildren, O6 as teardownHandle,
       Qu as canonicalCategory, C7 as validateTarget, aue as validateDagNodes, lue as toDagDefinition,
       pie as toDagRoute, Vie as canonicalDagNode, Gse as dagDispatchSpec, Vae as dagRecoverySpec,
-      P9 as batchItemDetail, fue as workflowHelp };
+      P9 as batchItemDetail, fue as workflowHelp`;
+  await writeFile(probe, `${bundle}
+    export { ${exports} };
     export async function loadProgressDisplay() {
-      yz().module ??= await import("@earendil-works/pi-tui");
+      ${is164 ? "SU" : "yz"}().module ??= await import("@earendil-works/pi-tui");
     }
   `);
   return { bundle, ...(await import(pathToFileURL(probe).href)) };
@@ -70,7 +79,8 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const after = createHash("sha256").update(await readFile(upstream)).digest("hex");
   expect(after).toBe(before);
   expect((await stat(join(dest, "plugin/extensions/omo-task.js"))).ino).not.toBe((await stat(upstream)).ino);
-  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe("5.1.108");
+  expect(["5.1.164", "5.1.108"]).toContain(version);
+  expect(JSON.parse(await readFile(join(dest, "package.json"), "utf8")).version).toBe(version);
   const dependencies = join(await realpath(dest), "node_modules");
   const sourceRoot = await realpath(source);
   const hasPrivateDependencies = await lstat(join(sourceRoot, "node_modules")).then(() => true, (error) => {
@@ -88,7 +98,7 @@ baselineTest("staging copies the pinned package without modifying or hard-linkin
   const output = await new Response(launcher.stdout).text();
   const errors = await new Response(launcher.stderr).text();
   expect({ exit: await launcher.exited, errors }).toEqual({ exit: 0, errors: "" });
-  expect(output).toMatch(/^omo 5\.1\.108\b/);
+  expect(output.split(/\s+/).slice(0, 2)).toEqual(["omo", version]);
   await expect(stageOverlay(source, dest)).rejects.toThrow();
 });
 
@@ -154,6 +164,7 @@ baselineTest("pinned native progress keeps ACP names while stock task output rec
   store.save({ ...base, task_id: nativeId, model: "provider/native" });
   store.save({ ...base, task_id: textOnlyId });
   const manager = {
+    get: id => store.load(id),
     list({ scope, session_id }) {
       expect(scope).toBe("parent-session");
       return store.list().records.filter((record) => record.parent_session_id === session_id).map((record) => ({ record }));
@@ -244,9 +255,10 @@ baselineTest("workpool refuses an external plan before creating a pool", async (
 
 baselineTest("external adapter errors are not interpreted as provider fallback failures", async () => {
   const { bundle } = await nativeProbe();
-  const start = bundle.indexOf("function yX(");
-  const end = bundle.indexOf("function kX(", start);
-  const format = new Function("__omoExternalTask", "pV", "gX", "mV", "kX", "uX", `${bundle.slice(start, end)};return yX;`)(
+  const [name, ...deps] = is164 ? ["V0", "WY", "K0", "GY", "Y0", "z0"] : ["yX", "pV", "gX", "mV", "kX", "uX"];
+  const start = bundle.indexOf(`function ${name}(`);
+  const end = bundle.indexOf(`function ${deps[3]}(`, start);
+  const format = new Function("__omoExternalTask", ...deps, `${bundle.slice(start, end)};return ${name};`)(
     (task) => task.model.startsWith("external-task/"), () => undefined,
     () => ({ reason: "unavailable" }), () => ({ remaining: [], skipped: [] }),
     () => "model fallback exhausted", "model_chain_exhausted",
@@ -296,9 +308,10 @@ baselineTest("DAG and task-list views prefer a confirmed effective model when pr
   const fallback = { model: "external-task/external-test" };
   expect(dagRow(node, { taskRecord: () => fallback }, false, [])).toContain("model:external-task/external-test");
   let seen;
-  const start = bundle.indexOf("function u4(");
-  const end = bundle.indexOf("function c4(", start);
-  const captureTaskLabel = new Function("Cz", `${bundle.slice(start, end)};return u4;`)((input) => { seen = input; return "shown"; });
+  const [name, next, label] = is164 ? ["B6", "W6", "qU"] : ["u4", "c4", "Cz"];
+  const start = bundle.indexOf(`function ${name}(`);
+  const end = bundle.indexOf(`function ${next}(`, start);
+  const captureTaskLabel = new Function(label, `${bundle.slice(start, end)};return ${name};`)((input) => { seen = input; return "shown"; });
   const effective = { provider: "agy", model_id: "fixture-model", display: "agy/fixture-model", source: "explicit" };
   expect(captureTaskLabel({ subagent_type: "external-test", resolved_model: undefined, effective_model: effective,
     model: "external-task/external-test" })).toBe("shown");
@@ -424,9 +437,9 @@ test("staging rejects a source with an unexpected task plugin before creating an
   roots.push(root);
   const fake = join(root, "source");
   await mkdir(join(fake, "plugin/extensions"), { recursive: true });
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.108" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ name: "omo-ai", version: "5.1.164" }));
   await writeFile(join(fake, "plugin/extensions/omo-task.js"), "unexpected");
-  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow("source version or task plugin hash does not match 5.1.108");
+  await expect(stageOverlay(fake, join(root, "overlay"))).rejects.toThrow("source version or task plugin hash does not match 5.1.164");
   await expect(stat(join(root, "overlay"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -438,10 +451,10 @@ baselineTest("the guarded patch rejects missing and duplicate anchors", async ()
   await writeFile(probe, `${stager}\nexport { patch };\n`);
   const { patch } = await import(pathToFileURL(probe).href);
   const bundle = await readFile(join(source, "plugin/extensions/omo-task.js"), "utf8");
-  const anchor = "E=e.runnerFactories??Nue,$=()=>s.modelRegistry()";
-  expect(patch(bundle)).toContain("__externalBridge.factories");
+  const anchor = `E=e.runnerFactories??${is164 ? "Ipe" : "Nue"},$=()=>s.modelRegistry()`;
+  expect(patch(bundle, version)).toContain("__externalBridge.factories");
   for (const invalid of [bundle.replace(anchor, ""), `${bundle}\n${anchor}`]) {
-    expect(() => patch(invalid)).toThrow(`OMO 5.1.108 staging anchor missing or ambiguous: ${anchor}`);
+    expect(() => patch(invalid, version)).toThrow(`OMO ${version} staging anchor missing or ambiguous: ${anchor}`);
   }
 });
 
@@ -450,10 +463,10 @@ baselineTest("staging rejects a wrong package version even with the exact task b
   roots.push(root);
   const fake = join(root, "source");
   await mkdir(join(fake, "plugin/extensions"), { recursive: true });
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.84" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ name: "omo-ai", version: "5.1.84" }));
   await copyFile(join(source, "plugin/extensions/omo-task.js"), join(fake, "plugin/extensions/omo-task.js"));
   const overlay = join(root, "overlay");
-  await expect(stageOverlay(fake, overlay)).rejects.toThrow("source version or task plugin hash does not match 5.1.108");
+  await expect(stageOverlay(fake, overlay)).rejects.toThrow("source version or task plugin hash does not match 5.1.84");
   await expect(stat(overlay)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -465,7 +478,7 @@ for (const linkedParent of ["plugin", "extensions"]) baselineTest(`staging rejec
   const pluginDir = linkedParent === "plugin" ? join(external, "extensions") : external;
   await mkdir(pluginDir, { recursive: true });
   await mkdir(fake);
-  await writeFile(join(fake, "package.json"), JSON.stringify({ version: "5.1.108" }));
+  await writeFile(join(fake, "package.json"), JSON.stringify({ name: "omo-ai", version }));
   await copyFile(join(source, "plugin/extensions/omo-task.js"), join(pluginDir, "omo-task.js"));
   if (linkedParent === "extensions") await mkdir(join(fake, "plugin"));
   const link = join(fake, linkedParent === "plugin" ? "plugin" : "plugin/extensions");
@@ -538,11 +551,12 @@ baselineTest("a destination immediately below root retains its basename", async 
   expect(error).toMatchObject({ code: "EEXIST", path: destination });
 });
 
-baselineTest("the 5.1.108 category merge never silently falls back or chooses between legacy bindings", async () => {
+baselineTest("the native category merge never silently falls back or chooses between legacy bindings", async () => {
   const root = await mkdtemp(join(tmpdir(), "omo-acp-category-merge-"));
   roots.push(root);
   const manifest = join(root, "manifest.json");
   const { canonicalCategory } = await nativeProbe();
+  expect(["deep-low", "deep-high", "deep", "quick"].map(canonicalCategory)).toEqual(["deep", "deep", "deep", "quick"]);
   const legacy = { backend: "external-legacy", model: null };
   const canonical = { backend: "external-canonical", model: null };
   const makeBridge = async (categoryBindings) => {

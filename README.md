@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 [Install](#install) · [Feature cards](#features) · [Web compatibility](#web) · [ACP setup](#acp) · [CLI & RPC](#interfaces) · [Tests](#tests)
 
-**Current target: Native 5.1.108.** The standard install loads extensions without patching Native. ACP **dispatch** uses a separately staged copy of the exact `omo-ai` 5.1.108 npm package.
+**Current target: Native 5.1.164.** The standard install loads extensions without patching Native. ACP **dispatch** uses a separately staged copy of the exact `omo-ai` 5.1.164 npm package. The pinned 5.1.108 package remains supported.
 
 ## Install
 
@@ -96,6 +96,8 @@ Open `/prompts` to add or edit a reusable prompt. New entries are saved disabled
 
 `/prompts` is independent of `planning-guide`: you can load either on its own. `/mode` still controls the built-in planning guidance, not your saved prompts. See the [RPC examples](docs/interfaces.md#prompt-library).
 
+Standard uses a short task prompt. [Plan guidance](docs/interfaces.md#configuration-operations) asks for investigation and a plan, **not** a write restriction. For read-only work launch `chat` or `purechat`. On supported compacted branches, the three live modes can recover up to three recent eligible user quotes and bounded task status. History is not authorization. The handoff skips paused memory periods, does not erase logs, and cannot reconstruct every earlier instruction.
+
 <a id="acp"></a>
 ## Run an ACP agent as a subagent
 
@@ -103,7 +105,7 @@ The [Agent Client Protocol](https://agentclientprotocol.com/) bridge runs an ext
 
 ACP v1 can record real tool calls and their reported success or failure. An unfinished call stays without a result. ACP v2 currently records text that can be attributed to the turn. The journal leaves out private reasoning, raw tool arguments and output.
 
-Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of the **5.1.108** `omo-ai` npm package:
+Set up a trusted adapter and a manifest using the [bridge guide](extensions/external-subagents/README.md). From a local checkout, stage a separate copy of the **5.1.164** `omo-ai` npm package:
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
@@ -155,6 +157,6 @@ bun install
 bun run test
 ```
 
-The tests use local fixtures and don’t call a model. To include the staged integration tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of the installed `omo-ai` **5.1.108** package. To check the stock runtime in an isolated profile without credentials, run `bash scripts/native-smoke.sh /absolute/path/to/omo`.
+The tests use local fixtures and don’t call a model. To include the staged integration tests, set `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` to the absolute path of the installed `omo-ai` **5.1.164** package. To check the stock runtime in an isolated profile without credentials, run `bash scripts/native-smoke.sh /absolute/path/to/omo`. For 5.1.108, pass `5.1.108` as the second smoke-test argument.
 
 Historical checks: earlier TUI extensions were tested on Native **5.1.81** / Senpi **2026.11.19-5**; `/prompts` was verified on Native **5.1.99**.

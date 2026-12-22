@@ -1,7 +1,8 @@
 import { CommandError, machineCommand, requireFields } from "../shared/command.js";
-import { botGuidance, filterGlobalGuidance } from "./mode-prompt.js";
-import { blockedLaunch, workflowSchema } from "./dispatch.js";
-import { RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
+import { modePrompt } from "./mode-prompt.js";
+import { botPolicy } from "./dispatch.js";
+import { READ_TOOLS, RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
+import { trackInputs, withHandoff } from "./handoff.js";
 
 /**
  * @typedef {"omo" | "standard" | "bot"} Mode
@@ -13,7 +14,7 @@ import { RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
  *     getHeader(): {spawnedBy?: object} | undefined,
  *     getSessionId(): string,
  *     getSessionFile?(): string | undefined,
- *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown},
+ *     getEntries(): Promise<{type: string, customType?: string, data?: {sessionId?: string, mode?: unknown, collaboration?: string},
  *       content?: unknown, timestamp?: string}[]>,
  *   },
  *   hasUI?: boolean, mode?: string,
@@ -24,7 +25,7 @@ import { RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
  * @typedef {{
  *   before_agent_start: PromptStart, session_start: object,
  *   user_bash: object,
- *   context: {messages: readonly ContextMessage[]},
+ *   context: {messages: readonly ContextMessage[], source?: string},
  *   message_end: {message: ContextMessage},
  *   tool_call: ToolCall,
  * }} Events
@@ -38,7 +39,7 @@ import { RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
  *     execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, update: unknown,
  *       ctx: SessionContext): Promise<unknown>,
  *   }): void,
- *   appendEntry(customType: string, data: {sessionId: string, mode: Mode}): void,
+ *   appendEntry(customType: string, data: {sessionId: string, mode: Mode, collaboration?: string}): void,
  *   executeTool(name: string, args: Record<string, unknown>, options: {signal: AbortSignal | undefined}):
  *     Promise<unknown>,
  *   getActiveTools(): string[], getAllTools(): {name: string}[], setActiveTools(names: string[]): void,
@@ -54,7 +55,6 @@ const guidance = [
 
 const modeEntry = "planning-guide.mode";
 const usageReminderType = "senpi-task.usage";
-const botWorkspaceTools = new Set(["write", "edit", "apply_patch", "bash", "powershell"]);
 
 /** @param {unknown} value @returns {value is Mode} */
 function isMode(value) {
@@ -63,7 +63,7 @@ function isMode(value) {
 
 export const MODE_OPTIONS = [
   { value: "omo", blurb: "planning checkpoint + orchestration" },
-  { value: "standard", blurb: "plain instructions, no planning overlay" },
+  { value: "standard", blurb: "direct work, no orchestration overlay" },
   { value: "bot", blurb: "delegate edits and shell to native tasks" },
   ...RESTRICTED_MODES.map((value) => ({ value, blurb: {
     liner: "no native tasks or hooks",
@@ -88,46 +88,30 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   const pinnedMode = launchModeFromEnv(env);
   /** @type {Mode} */
   let mode = "omo";
+  let planning = false;
   /** @type {ContextMessage | undefined} */
   let liveUsage;
-  // Bot is a dispatch desk. The official active-tool switch is the whole policy: the parent
-  // keeps only delegation and read-only inspection, so it cannot edit, run shell, or start a
-  // second kind of launch on its own. Launch, receipts, status, and cancellation stay native.
-  const botTools = ["task", "run_workflow", "acp_models", "read", "task_output", "ask_user_question", "memory", "send_file"];
-  /** @type {string[] | undefined} */
-  let savedTools;
-  let backgroundTurn = false;
-  // True only while run_workflow forwards its own call, so the tool_call fence can tell a
-  // forwarded start apart from a raw model-issued one.
-  let forwarding = false;
-  /** @param {SessionContext} ctx */
-  function syncActiveTools(ctx) {
-    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (mode === "bot") {
-      savedTools ??= pi.getActiveTools();
-      const known = new Set(pi.getAllTools().map((tool) => tool.name));
-      pi.setActiveTools(botTools.filter((name) => known.has(name)));
-    } else if (savedTools) {
-      const restore = savedTools;
-      savedTools = undefined;
-      pi.setActiveTools(restore);
-    }
-  }
+  const bot = pinnedMode ? undefined : botPolicy(pi, () => mode === "bot");
 
   /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
   function modeOperation(input, ctx) {
-    requireFields(input, ["value"]);
-    const { value } = input;
+    requireFields(input, ["value", "collaboration"]);
+    const { value, collaboration } = input;
+    if (collaboration !== undefined && (value !== "standard" || collaboration !== "plan")) {
+      throw new CommandError("invalid_arguments", "Only standard accepts collaboration: plan (advisory only).");
+    }
     if (value !== undefined && (typeof value !== "string" || !modeValues.includes(value))) {
       throw new CommandError("invalid_arguments", `Expected value to be one of: ${modeValues.join(", ")}.`);
     }
-    return selectMode(value, ctx);
+    return selectMode(value, ctx, collaboration === "plan");
   }
 
-  /** @param {string | undefined} value @param {SessionContext} ctx */
-  function selectMode(value, ctx) {
+  /** @param {string | undefined} value @param {SessionContext} ctx @param {boolean} [plan] */
+  function selectMode(value, ctx, plan = false) {
     const previous = pinnedMode ?? mode;
-    if (value === undefined || value === previous) return { mode: previous, previous, changed: false };
+    if (value === undefined || (value === previous && planning === plan)) {
+      return { mode: previous, previous, changed: false, ...(planning ? { collaboration: "plan", advisory: true } : {}) };
+    }
     if (ctx.sessionManager.getHeader()?.spawnedBy) {
       throw new CommandError("unsupported", "Mode changes are not available in a spawned session.");
     }
@@ -136,17 +120,18 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
       return { mode: previous, previous, changed: false, restartRequired: true, requestedMode: value,
         ...(sessionFile ? { sessionFile } : {}) };
     }
-    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
+    pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value, ...(plan ? { collaboration: "plan" } : {}) });
     mode = value;
-    syncActiveTools(ctx);
-    return { mode: value, previous, changed: true };
+    planning = plan;
+    bot?.sync();
+    return { mode: value, previous, changed: true, ...(plan ? { collaboration: "plan", advisory: true } : {}) };
   }
 
   /** @param {string | undefined} value @param {SessionContext} ctx */
   function selectAndNotify(value, ctx) {
     const result = selectMode(value, ctx);
     if (!result.restartRequired) {
-      ctx.ui.notify(`Session mode: ${result.mode}`, "info");
+      ctx.ui.notify(`Session mode: ${result.mode}${planning ? " (Plan, advisory only)" : ""}`, "info");
       return;
     }
     const { requestedMode, sessionFile } = result;
@@ -211,51 +196,51 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
         output: `Shell commands are disabled in ${pinnedMode} mode.`,
         cancelled: false, truncated: false, exitCode: 1,
       } }));
+      pi.on("tool_call", ({ toolName }) => {
+        if (!READ_TOOLS.includes(toolName)) return { block: true, reason: `Tool disabled in ${pinnedMode} mode.` };
+      });
     }
     return;
   }
 
+  const inputs = trackInputs(pi);
   pi.on("session_start", async (_event, ctx) => {
+    inputs.reset();
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     liveUsage = undefined;
-    backgroundTurn = false;
     const sessionId = ctx.sessionManager.getSessionId();
     const entries = await ctx.sessionManager.getEntries();
     const saved = entries.findLast((entry) =>
       entry.type === "custom" && entry.customType === modeEntry && entry.data?.sessionId === sessionId);
     mode = isMode(saved?.data?.mode) ? saved.data.mode : "omo";
-    syncActiveTools(ctx);
+    planning = mode === "standard" && saved?.data?.collaboration === "plan";
+    bot.sync();
   });
 
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (mode === "omo") {
-      if (event.trigger !== "prompt") return;
-      return {
-        systemPrompt: `${event.systemPrompt}\n\n${guidance}`,
-        systemPromptCache: "stable",
-      };
-    }
-    if (mode === "bot" && !event.preview) backgroundTurn = event.trigger !== "prompt";
-    const base = filterGlobalGuidance(event, ctx.agentDir, mode === "bot");
+    if (mode === "omo" && event.trigger !== "prompt") return;
+    if (mode === "bot" && !event.preview) bot.background = event.trigger !== "prompt";
     return {
-      systemPrompt: mode === "bot" ? `${base}\n\n${botGuidance}` : base,
+      systemPrompt: modePrompt(event, ctx.agentDir, mode, planning, guidance),
       systemPromptCache: "stable",
     };
   }, { previewSafe: true, runLast: true });
 
-  pi.on("message_end", ({ message }) => {
+  pi.on("message_end", ({ message }, ctx) => {
     if (message.role === "custom" && message.customType === usageReminderType) liveUsage = message;
+    if (message.role === "user") return inputs.end(message, ctx.sessionManager);
   });
 
   pi.on("context", async (event, ctx) => {
-    if (mode === "omo" || ctx.sessionManager.getHeader()?.spawnedBy) return;
+    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+    const history = event.messages;
     // Some native loops project custom messages to user text before context runs.
     // Match their journal origin rather than removing a user message by text alone.
-    const entries = await ctx.sessionManager.getEntries();
+    const entries = mode === "omo" ? [] : await ctx.sessionManager.getEntries();
     const usage = entries.filter((entry) =>
       entry.type === "custom_message" && entry.customType === usageReminderType);
-    const messages = event.messages.filter((message) => {
+    const filtered = mode === "omo" ? history : history.filter((message) => {
       if (message.role === "custom" && message.customType === usageReminderType) return false;
       if (message.role !== "user" || !Array.isArray(message.content) || message.content.length !== 1) return true;
       const [block] = message.content;
@@ -267,46 +252,8 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
         typeof entry.content === "string" && block.text === entry.content &&
         entry.timestamp !== undefined && message.timestamp === Date.parse(entry.timestamp));
     });
-    if (messages.length !== event.messages.length) return { messages };
+    const messages = event.source === "agent" ? await withHandoff(filtered, ctx.sessionManager) : filtered;
+    if (messages !== filtered || messages.length !== event.messages.length) return { messages };
   }, { mutatesMessages: false });
 
-  // `workflow` is eval-only for the model, and Bot keeps `eval` out of the parent, so the one
-  // delegation the model cannot reach natively is a DAG start. This forwards it unchanged.
-  pi.registerTool({
-    name: "run_workflow",
-    label: "Run workflow",
-    description: "Bot only: forward one native workflow action (start, snapshot, cancel) to the host's workflow tool.",
-    runs: "brain",
-    parameters: workflowSchema,
-    async execute(_id, input, signal, _update, ctx) {
-      if (mode !== "bot" || !ctx.issuedByModel || ctx.sessionManager.getHeader()?.spawnedBy) {
-        return { isError: true, content: [{ type: "text", text: "run_workflow is only available to the model in the main Bot session." }] };
-      }
-      const args = { ...input, action: typeof input.action === "string" ? input.action : "start" };
-      forwarding = true;
-      try {
-        return await pi.executeTool("workflow", args, { signal });
-      } finally {
-        forwarding = false;
-      }
-    },
-  });
-  pi.on("tool_call", (event, ctx) => {
-    if (mode !== "bot" || ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (backgroundTurn) {
-      return { block: true, reason: "Bot only reports results on background turns. Wait for user input before using tools." };
-    }
-    if (event.toolName === "todo") {
-      return { block: true, reason: "Bot leaves task checklists to its workers; parent todos can trigger reminders." };
-    }
-    // The active-tool switch already hides everything else. Eval-only names and nested calls
-    // can still arrive by name, so refuse those here instead of adding a second policy layer.
-    if (botWorkspaceTools.has(event.toolName)) {
-      return { block: true, reason: "Bot delegates workspace writes and shell execution to a native task." };
-    }
-    const forwardedStart = forwarding && event.toolName === "workflow" && event.input.action === "start";
-    if (!forwardedStart && blockedLaunch(event.toolName, event.input)) {
-      return { block: true, reason: "Bot does not use this native action; the task engine reports completion on its own." };
-    }
-  });
 }

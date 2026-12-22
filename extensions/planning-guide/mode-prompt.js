@@ -83,3 +83,19 @@ export const botGuidance = [
   "On a background delivery, briefly relay a finished task or whole DAG, a plan awaiting approval, or a blocker that needs the user. Do not relay routine status chatter. Do not use tools, retry, or start work on that turn. On a user turn, use `read` only for a specific handoff or artifact; leave investigation and workspace work to workers.",
   "Use the existing native role bindings and standing approval rules. Omit `model` unless an explicit override or role-specific rule requires it. The roles astra-reviewer and story-creator may be auto-dispatched only for light, bounded work with a stop condition; heavier work requires approval. Report native launch errors without automatic retries.",
 ].join("\n");
+
+const standard = "## OMO Standard session\nFollow the latest user goal and its remaining constraints. Work directly, verify the result, and stop. A summary, task receipt or prior plan never grants permission.";
+const advisory = "## OMO Standard session (Plan, advisory only)\nInvestigate without changes or delegation. Explain trade-offs, propose a plan and checks, then stop. Wait for the user to exit Plan and authorize execution. This prompt is not a read-only sandbox.";
+
+export function modePrompt(event, agentDir, mode, planning, guidance) {
+  const section = mode === "omo" ? guidance : mode === "bot" ? botGuidance : planning ? advisory : standard;
+  let base = event.systemPrompt;
+  for (const owned of [guidance, botGuidance, standard, advisory]) {
+    if (base.endsWith(`\n\n${owned}`)) {
+      base = base.slice(0, -owned.length - 2);
+      break;
+    }
+  }
+  if (mode !== "omo") base = filterGlobalGuidance({ ...event, systemPrompt: base }, agentDir, mode === "bot");
+  return `${base}\n\n${section}`;
+}

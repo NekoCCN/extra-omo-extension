@@ -154,7 +154,7 @@ test.each(restrictedModes)("pinned %s registers no prompt, context, or task forw
   const session = machineHost({ launchMode, entries: [journaledBot] });
   await session.hooks.get("session_start")?.({}, session.ctx);
   if (launchMode === "chat" || launchMode === "purechat") {
-    expect([...session.hooks.keys()]).toEqual(["user_bash"]);
+    expect([...session.hooks.keys()]).toEqual(["user_bash", "tool_call"]);
     expect(session.hooks.get("user_bash")()).toMatchObject({ result: { exitCode: 1, cancelled: false } });
   } else {
     expect([...session.hooks.keys()]).toEqual([]);

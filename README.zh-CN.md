@@ -6,7 +6,7 @@
 
 [安装](#install) · [功能卡片](#features) · [Web 兼容性](#web) · [ACP 配置](#acp) · [CLI 与 RPC](#interfaces) · [测试](#tests)
 
-**当前目标：Native 5.1.108。** 普通安装只加载扩展，不修改 Native。若要通过 ACP **派发任务**，需另用精确匹配的 `omo-ai` 5.1.108 npm 包构建 overlay。
+**当前目标：Native 5.1.164。** 普通安装只加载扩展，不修改 Native。若要通过 ACP **派发任务**，需另用精确匹配的 `omo-ai` 5.1.164 npm 包构建 overlay。仍兼容已校验的 5.1.108 包。
 
 <a id="install"></a>
 ## 安装
@@ -97,6 +97,8 @@ Web 指南的集成证据基于 Native 5.1.99；更早未改动的 Web 0.1.23 �
 
 `/prompts` 和 `planning-guide` 可以独立加载。`/mode` 仍控制内置规划指引，不会改变你保存的提示词。机器调用见 [RPC 示例](docs/interfaces.md#prompt-library)。
 
+Standard 使用简短的任务提示。[规划提示](docs/interfaces.md#configuration-operations)要求模型先调查并交付计划，**不会限制写入权限**。只读工作请独立启动 `chat` 或 `purechat`。在支持的压缩分支里，三种实时模式能补充最多三条符合条件的近期用户原话摘录及有限的任务状态。历史记录不构成授权。补充机制跳过暂停记忆的时段，不删除日志，也无法重建全部早期要求。
+
 <a id="acp"></a>
 ## 把 ACP agent 当子代理派工
 
@@ -104,7 +106,7 @@ Web 指南的集成证据基于 Native 5.1.99；更早未改动的 Web 0.1.23 �
 
 ACP v1 会记录实际调用的工具和后端上报的成败。还没出结果的调用就显示没有结果。ACP v2 目前记录能归到本轮的文本。日志不写私有思考、原始工具参数或输出。
 
-先照[桥接指南](extensions/external-subagents/README.md)准备受信任的适配器和 manifest。把仓库克隆到本地后，用已安装的 `omo-ai` **5.1.108** npm 包构建独立的 overlay：
+先照[桥接指南](extensions/external-subagents/README.md)准备受信任的适配器和 manifest。把仓库克隆到本地后，用已安装的 `omo-ai` **5.1.164** npm 包构建独立的 overlay：
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
@@ -150,6 +152,6 @@ bun install
 bun run test
 ```
 
-测试使用本地夹具，不调用模型。要跑 overlay 集成测试，将 `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` 设为已安装的 `omo-ai` **5.1.108** 包的绝对路径。要在隔离配置、不使用凭据的情况下验证原版 Native，运行 `bash scripts/native-smoke.sh /absolute/path/to/omo`。
+测试使用本地夹具，不调用模型。要跑 overlay 集成测试，将 `OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE` 设为已安装的 `omo-ai` **5.1.164** 包的绝对路径。要在隔离配置、不使用凭据的情况下验证原版 Native，运行 `bash scripts/native-smoke.sh /absolute/path/to/omo`。验证旧版时，给脚本追加第二个参数 `5.1.108`。
 
 历史验证：早期 TUI 扩展在 Native **5.1.81**／Senpi **2026.11.19-5** 上测试；`/prompts` 在 Native **5.1.99** 上验证。

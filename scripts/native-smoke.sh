@@ -2,7 +2,7 @@
 set -euo pipefail
 
 omo=${1:?Usage: bash scripts/native-smoke.sh /absolute/path/to/omo}
-version=${2:-5.1.108}
+version=${2:-5.1.164}
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT

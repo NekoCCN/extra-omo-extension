@@ -2,7 +2,7 @@
 
 Run an explicitly configured `external-*` role through the existing native task
 manager using a local adapter module. This is not an official OmO distribution
-and targets the **5.1.108** `omo-ai` npm package only (see section 5).
+and targets the **5.1.164** and **5.1.108** `omo-ai` npm packages (see section 5).
 
 An adapter is **not** a model, shell command, new model-visible tool, or
 replacement for an existing role.
@@ -287,7 +287,7 @@ not list is not claimed: its specs run natively.
 
 ```sh
 bun extensions/external-subagents/stage.js /absolute/path/to/omo-ai /absolute/new/overlay
-bun /absolute/new/overlay/bin/omo.js --version # omo 5.1.108
+bun /absolute/new/overlay/bin/omo.js --version # omo 5.1.164
 OMO_EXTERNAL_SUBAGENTS_MANIFEST=/absolute/path/manifest.json bun /absolute/new/overlay/bin/omo.js
 ```
 
@@ -298,14 +298,20 @@ On Windows, use absolute Windows paths and set
 Staging copies the package into a new directory outside the source (staging the
 same destination twice fails) and patches the overlay's `plugin/extensions/omo-task.js`
 and `plugin/extensions/omo.js` for [session memory](../../docs/interfaces.md#session-memory).
-It checks the 5.1.108 task bundle SHA-256 `8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a`,
-the memory bundle SHA-256 `7bae83f67e3c139cf74486ffbc3b291528628c08a67b9e8ffa3684b2f15de242`,
-the adapter hash and unique patch anchors. A different version, hash, or patch
+It checks the package name and version, matching Task and memory bundle SHA-256 values,
+the adapter hash and unique patch anchors.
+
+| omo-ai | omo-task.js | omo.js |
+| --- | --- | --- |
+| 5.1.164 | `15e52f8145444b0cb35f9cae2516e4b66256118207ceeb514420f03b7d9fd6d7` | `fa48909121d06a8591ee012f85f6aaae8d15df97db52b5e56bdde1ce229f1dc7` |
+| 5.1.108 | `8e8cf634b0899574a9d96ce073ec210cda7e0e6077b839b208c2582a12e4fd9a` | `7bae83f67e3c139cf74486ffbc3b291528628c08a67b9e8ffa3684b2f15de242` |
+
+A different version, hash, or patch
 layout is rejected before copying. When a flat npm install keeps dependencies
 beside the source package, the overlay shares them through a directory
 junction on Windows or a symlink on Linux. Revalidate the runtime after an
 upstream upgrade rather than bypassing the guard.
-Native 5.1.108 aliases `deep-low` and `deep-high` to `deep`. Use `deep` in new
+Both versions alias `deep-low` and `deep-high` to `deep`. Use `deep` in new
 manifests. A lone legacy key still works; an explicit canonical key wins, and
 both legacy keys without a canonical key make the route fail closed.
 Staging does not write to the source package. To roll back, use the stock `omo`

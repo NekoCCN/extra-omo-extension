@@ -1,8 +1,8 @@
 # Extension commands
 
-The stock extension RPC smoke target is **OmO Native 5.1.108**. The
+The stock extension RPC smoke target is **OmO Native 5.1.164**. The
 [staged ACP runner](../extensions/external-subagents/README.md) also requires
-the exact **5.1.108** npm Task bundle. The original interfaces were tested on **5.1.84**, and
+matching Task and memory bundles from **5.1.164** or **5.1.108**. The original interfaces were tested on **5.1.84**, and
 `prompts` was first verified on **5.1.99**. The menus run inside OmO itself;
 no terminal multiplexer is required.
 
@@ -37,11 +37,11 @@ For Native multi-session RPC, use the **route handle** returned by `open_session
 
 `action` accepts `off`, `on` or `status`. A successful pause returns `paused: true` and the journal's session ID. The Web command relay also accepts `/session-memory off`; machine clients can use `/session-memory --json {"action":"status"}` for an `OMO_EXT_V1` receipt. Treat errors and missing receipts as **unconfirmed**, not paused. `paused: false` only means the gate is open, not that the memory repository is healthy.
 
-Load the Extra extension **and** start the matching [staged Native 5.1.108 copy](../extensions/external-subagents/README.md). A stock or older host cannot enforce the switch. Installing the package alone does not change the host. Reopening the journal outside this runtime does not enforce the pause either.
+Load the Extra extension **and** start the matching [staged Native 5.1.164 copy](../extensions/external-subagents/README.md). A stock or unpatched host cannot enforce the switch. Installing the package alone does not change the host. Reopening the journal outside this runtime does not enforce the pause either.
 
 This pauses Native's long-term memory injection, recall and collection for subsequent turns. The memory tool may still be listed but is blocked. It does not delete earlier memories, cancel work already started, remove past messages or disable repository sync, ordinary files, tools or logging. The model still sees conversation history. Forks with new session IDs do not inherit the switch. After resuming, a new message or answer may quote earlier content and become eligible for memory. Use a separate conversation if that matters.
 
-In this staged runtime, Reflection and Dream use the filtered memory path from the first turn, even for sessions that never pause. They cannot reuse a raw parent journal via `--fork`: a queued worker could otherwise read messages added after `off`. This trades possible parent-cache savings for isolation. Ordinary Task forks are unchanged.
+In this staged runtime, Reflection and Dream use the filtered memory path from the first turn, even for sessions that never pause. They cannot reuse a raw parent journal via `--fork`: a queued worker could otherwise read messages added after `off`. 5.1.164 has no memory fork route; the 5.1.108 adapter disables both parent getters. Ordinary Task forks are unchanged.
 
 ## Plain CLI
 
@@ -170,8 +170,24 @@ node bin/omo-ext.js prompts --data '{"action":"list"}' --json
 ## Configuration operations
 
 - **Mode:** `{}` shows the current mode; `{"value":"standard"}` sets it.
+  `{"value":"standard","collaboration":"plan"}` requests investigation and a plan before execution.
+  The response includes `collaboration:"plan"` and `advisory:true`: this is a prompt, not a sandbox.
+  Select `standard` without `collaboration` to exit. Other modes reject this option.
   The saved choice belongs to that session. A spawned session cannot change
-  it.
+  it. Bot narrows active tools, rejects late by-name calls outside its dispatch
+  and inspection policy, and alone exposes `run_workflow` for native DAGs.
+- **After compaction:** In `standard`, `omo` and `bot`, the live request can
+  supplement the native summary with up to three omitted input excerpts,
+  eight task IDs with recorded status, and six checklist items. These are
+  historical clues, **not** instructions, proof of completion, or permission.
+  Check current user limits, live tasks and artifacts before acting. The
+  projection is rebuilt from the active branch on reopen, including a native
+  deterministic fallback. The extension reads no raw session files or long-term
+  memory. The last 512 entries must include the checkpoint and retained
+  boundary; edited inputs and unverified RPC text are not restored. A session
+  memory pause suppresses the supplement; resuming starts a new history
+  window. Neither action removes ordinary Native history or changes what
+  Native itself retains. Pinned profiles have no handoff or Plan overlay.
 - **Compaction:** `{}` or `{"action":"show"}` reports the current model's
   user settings and token boundary. `preview` and `set` take an integer
   `percent`, from 40 to the model's adaptive baseline. `set` and `reset`
@@ -428,7 +444,7 @@ Behavior and bounds:
 
 ### One-shot ACP model dispatch (Task and DAG)
 
-On a staged OmO **5.1.108** runtime, native `task` (single and batch) and
+On a staged OmO **5.1.164** or **5.1.108** runtime, native `task` (single and batch) and
 `workflow` (DAG) calls accept an optional one-shot ACP model override using the
 `acp:` namespace:
 

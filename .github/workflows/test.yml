@@ -12,6 +12,11 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      matrix:
+        native: ["5.1.164", "5.1.108"]
+    env:
+      NATIVE_VERSION: ${{ matrix.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,12 +30,12 @@ jobs:
           bun-version: "1.4.5"
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
-      - name: Install OmO Native 5.1.108 for ACP staging and stock RPC
+      - name: Install OmO Native ${{ matrix.native }} for ACP staging and stock RPC
         run: |
-          npm install --prefix "$RUNNER_TEMP/omo-native" --no-audit --no-fund omo-ai@5.1.108
+          npm install --prefix "$RUNNER_TEMP/omo-native" --no-audit --no-fund "omo-ai@$NATIVE_VERSION"
           printf 'OMO_EXTERNAL_SUBAGENTS_TEST_SOURCE=%s\n' \
             "$RUNNER_TEMP/omo-native/node_modules/omo-ai" >> "$GITHUB_ENV"
       - name: Test extensions
         run: bun run test
       - name: Smoke-test stock Native extension RPC without credentials
-        run: bash scripts/native-smoke.sh "$RUNNER_TEMP/omo-native/node_modules/.bin/omo"
+        run: bash scripts/native-smoke.sh "$RUNNER_TEMP/omo-native/node_modules/.bin/omo" "$NATIVE_VERSION"
