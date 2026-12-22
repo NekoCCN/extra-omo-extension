@@ -132,7 +132,7 @@ export function modePrompt(event, agentDir, mode, guidance) {
   const request = event.prompt ?? "";
   const routing = mode === "standard" && /subagent|dispatch|delegat|子代理|派工|派分|角色路由/iu.test(request);
   if (mode !== "omo") base = filterGlobalGuidance({ ...event, systemPrompt: base }, agentDir, mode === "bot" || routing);
-  if (mode === "standard" && event.systemPromptOptions?.customPrompt === undefined) {
+  if ((mode === "standard" || mode === "senpi" || mode === "chat") && event.systemPromptOptions?.customPrompt === undefined) {
     base = leanPresentation(base);
     if (/omo\.jsonc?|omo[- ]config|omo\s*配置|热加载|hot[- ]reload/iu.test(request)) return base;
   }

@@ -65,11 +65,11 @@ The diagrams illustrate the workflows; they are not screenshots.
 
 ### Session modes and Herdr
 
-![Three live modes, four separate-launch modes, and a Herdr-only theme](docs/images/modes.svg)
+![Five live-switchable modes and a Herdr-only theme](docs/images/modes.svg)
 
 | Extension | Try it in Native |
 | --- | --- |
-| [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, and **Bot** with `/mode`. Start `senpi` or `chat` separately with [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
+| [`planning-guide`](extensions/planning-guide/index.js) | Switch between **OmO**, **Standard**, **Bot**, **Senpi**, and **Chat** live with `/mode`. For process isolation, dedicated launches remain available via [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes). |
 | [`herdr-status`](extensions/herdr-status/index.js) | Use the installed `sakura-nocturne` theme in a Herdr terminal pane without changing the global theme. No slash command or RPC is needed. |
 | [`session-memory`](docs/interfaces.md#session-memory) | Pause long-term memory for one conversation with `/session-memory off`. Check `status` or resume with `on`. Requires the matching staged runtime. **Not incognito:** chat history is still saved. |
 
@@ -80,11 +80,11 @@ OmO Web **0.1.42** has its own browser UI. It talks to loaded Extra commands thr
 
 | Where in Web | What works there |
 | --- | --- |
-| **Composer → Options → Prompt library** · **Session management → Runtime settings** | Manage saved prompts and switch the three live modes. The four restricted modes show a terminal launch hint only. |
+| **Composer → Options → Prompt library** · **Session management → Runtime settings** | Manage saved prompts and switch all five live modes from visual cards. |
 | **Run details → Overview** | Inspect or edit Extra’s per-model threshold. Context sampling, the session auto-compaction toggle, and manual compaction are first-party Web/Native features. |
 | **Run details → Subagents / Background** | Inspect child tasks, transcripts and background work in Web’s own views. The TUI’s sidebar density, collapsible popup and job previews do not carry over as widgets. |
 | **Run details → Subagents / Capabilities / DAG** | Manage routes, ACP bindings and backends; dispatch ACP agents or build mixed Native/ACP DAGs when a compatible staged runtime **and** manifest are loaded. Management alone does not enable dispatch. |
-| **Terminal only** | Herdr theming, separate restricted launches, CLI scripts, provider credentials, and ACP backend installation/login, manifest creation, and staging. Web can display a Herdr connection snapshot read-only. |
+| **Terminal only** | Herdr theming, dedicated restricted launches, CLI scripts, provider credentials, and ACP backend installation/login, manifest creation, and staging. Web can display a Herdr connection snapshot read-only. |
 
 Web can reuse a verified Extra checkout or attempt to install its own reviewed revision (`ffc0bcc`) when Extra is missing; this does not guarantee the latest Extra changes or a matching ACP runtime. See [Web’s integration guide](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/extra-omo-extension.md) for availability, busy-session limits, and runtime selection, or see real Web screenshots of [ACP routes](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-acp-routes.webp) and [background jobs](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-background-jobs.webp).
 
@@ -96,7 +96,7 @@ Open `/prompts` to add or edit a reusable prompt. New entries are saved disabled
 
 `/prompts` is independent of `planning-guide`: you can load either on its own. `/mode` still controls the built-in planning guidance, not your saved prompts. See the [RPC examples](docs/interfaces.md#prompt-library).
 
-`omo` adds orchestration guidance. `standard` keeps the tools without adding a mode prompt. `bot` delegates execution. Launch `senpi` for stock coding tools without OmO, or `chat` for questions and read-only local and web search. On supported compacted branches, the three live modes can recover up to three recent eligible user quotes and bounded task status. History is not authorization. The handoff skips paused memory periods, does not erase logs, and cannot reconstruct every earlier instruction.
+`omo` adds orchestration guidance. `standard` keeps the tools without adding a mode prompt. `bot` delegates execution. `senpi` narrows a live session to stock coding tools without OmO task, ACP, or memory tools; dedicated launches keep full process isolation. `chat` allows only questions and read-only local and web search, with shell input refused. On supported compacted branches, the live modes can recover up to three recent eligible user quotes and bounded task status. History is not authorization. The handoff skips paused memory periods, does not erase logs, and cannot reconstruct every earlier instruction.
 
 <a id="acp"></a>
 ## Run an ACP agent as a subagent

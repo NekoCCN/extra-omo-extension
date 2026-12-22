@@ -120,18 +120,17 @@ test("machine query reports the current mode without a write", async () => {
   expect(session.entries).toHaveLength(0);
 });
 
-test.each(restrictedModes)("machine request for %s from journaled Bot requires restart without changing tools or journal", async (requestedMode) => {
-  const sessionFile = "/test/sessions/previous chat.jsonl";
-  const session = machineHost({ entries: [journaledBot], sessionFile });
+test.each(restrictedModes)("machine request for %s from journaled Bot switches live and narrows tools", async (requestedMode) => {
+  const session = machineHost({ entries: [journaledBot] });
   await session.hooks.get("session_start")({}, session.ctx);
-  const toolChanges = session.toolChanges.length;
   await session.mode(`--json ${JSON.stringify({ value: requestedMode })}`);
   expect(session.result()).toEqual({
     version: 1, command: "mode", ok: true, level: "info",
-    result: { mode: "bot", previous: "bot", changed: false, restartRequired: true, requestedMode, sessionFile },
+    result: { mode: requestedMode, previous: "bot", changed: true },
   });
-  expect(session.toolChanges).toHaveLength(toolChanges);
-  expect(session.entries).toEqual([journaledBot]);
+  expect(session.entries).toEqual([journaledBot,
+    { type: "custom", customType: "planning-guide.mode", data: { sessionId: "root", mode: requestedMode } }]);
+  expect(session.toolChanges.at(-1)).toEqual(requestedMode === "senpi" ? ["read", "write"] : ["read"]);
 });
 
 test.each(restrictedModes)("machine query and no-op report pinned %s; leaving it requires a normal launch", async (launchMode) => {
@@ -150,14 +149,15 @@ test.each(restrictedModes)("machine query and no-op report pinned %s; leaving it
   expect(session.entries).toEqual([journaledBot]);
 });
 
-test.each(restrictedModes)("pinned %s registers no prompt, context, or task forwarding effects", async (launchMode) => {
+test.each(restrictedModes)("pinned %s registers only its launch fence, no prompt, context, or task forwarding", async (launchMode) => {
   const session = machineHost({ launchMode, entries: [journaledBot] });
   await session.hooks.get("session_start")?.({}, session.ctx);
+  const expectedHooks = launchMode === "chat"
+    ? ["tool_activated", "tool_call", "user_bash"]
+    : ["tool_activated", "tool_call"];
+  expect([...session.hooks.keys()]).toEqual(expectedHooks);
   if (launchMode === "chat") {
-    expect([...session.hooks.keys()]).toEqual(["user_bash", "tool_call"]);
     expect(session.hooks.get("user_bash")()).toMatchObject({ result: { exitCode: 1, cancelled: false } });
-  } else {
-    expect([...session.hooks.keys()]).toEqual([]);
   }
   expect(session.tools).toEqual([]);
   expect(session.toolChanges).toEqual([]);
@@ -247,22 +247,21 @@ test("legacy bare and explicit commands keep their plain behavior", async () => 
   expect(session.notices.at(-1).text).toBe("Usage: /mode [omo | standard | bot | senpi | chat]");
 });
 
-test("plain command warns and shell-quotes a session file without claiming a live switch", async () => {
+test("plain command switches live to chat and journals it", async () => {
   const session = machineHost({ sessionFile: "/test/session's $(example).jsonl" });
   await session.mode("  ChAt  ");
-  expect(session.notices).toEqual([{
-    level: "warning",
-    text: "Session mode: omo (unchanged). Restart required: omo --session-mode chat --session '/test/session'\\''s $(example).jsonl'",
-  }]);
-  expect(session.entries).toEqual([]);
+  expect(session.notices).toEqual([{ text: "Session mode: chat", level: "info" }]);
+  expect(session.entries.at(-1)).toEqual({
+    type: "custom", customType: "planning-guide.mode", data: { sessionId: "root", mode: "chat" },
+  });
 });
 
-test("plain command omits a session path containing terminal controls", async () => {
+test("plain command from a pinned launch still requires a normal relaunch", async () => {
   const session = machineHost({ launchMode: "chat", sessionFile: "/test/unsafe\n\x1b[31m.jsonl" });
   await session.mode("senpi");
   expect(session.notices).toEqual([{
     level: "warning",
-    text: "Session mode: chat (unchanged). Restart required: omo --session-mode senpi",
+    text: "Session mode: chat (unchanged). Restart required: launch normally with omo, then use /mode senpi.",
   }]);
 });
 
@@ -287,10 +286,8 @@ test("picker lists every mode and starts on the current one", async () => {
 
 test("picker keys move with wrap-around, enter selects, escape keeps the mode", async () => {
   const wrapped = await runPicker({ start: "omo", inputs: ["up", "enter"] });
-  expect(wrapped.saved).toEqual([]);
-  expect(wrapped.notices.at(-1)).toEqual({
-    text: "Session mode: omo (unchanged). Restart required: omo --session-mode chat", level: "warning",
-  });
+  expect(wrapped.saved).toEqual(["chat"]);
+  expect(wrapped.notices.at(-1)).toEqual({ text: "Session mode: chat", level: "info" });
   const stepped = await runPicker({ start: "standard", inputs: ["down", "enter"] });
   expect(stepped.current).toBe("bot");
   const kept = await runPicker({ start: "standard", inputs: ["down", "escape"] });

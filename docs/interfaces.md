@@ -8,7 +8,7 @@ no terminal multiplexer is required.
 
 | Command | OmO TUI | RPC and CLI |
 | --- | --- | --- |
-| `mode` | Pick the current session's mode | Show or change `omo`, `standard`, or `bot` |
+| `mode` | Pick the current session's mode | Show or change `omo`, `standard`, `bot`, `senpi`, or `chat` |
 | `session-memory` | Text only; no menu | [Pause, resume or query one session](#session-memory) on the staged host |
 | `prompts` | Search and manage saved prompts and choose when they apply | Native RPC and `omo-ext`: list, read, add, update, or remove prompts |
 | `auto-compact` | Inspect usage and preview a model's reserve boundary | Show, preview, set, or remove the user override |
@@ -100,16 +100,23 @@ inference opt-in is `verify:true` with `confirm:true` for a named role on
 
 ## Restricted session modes
 
-The five choices are `omo`, `standard`, `bot`, `senpi`, and `chat`. The first
-three switch live. Start either of the last two with `omo-session --session-mode <mode>`
-(or `omo --session-mode <mode>` when using the integrated local launcher).
-To keep a conversation, close its current instance first and pass its file
-with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
+The five choices are `omo`, `standard`, `bot`, `senpi`, and `chat`. All
+five switch live in a normal session. Dedicated restricted launches via
+`omo-session --session-mode <mode>` (or `omo --session-mode <mode>` when
+using the integrated local launcher) remain available for process-level
+isolation: close the conversation's current instance first and pass its
+file with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
 
 | Mode | Agent tools | Startup |
 | --- | --- | --- |
-| `senpi` | Stock coding tools, including shell and editing; no OmO task engine, ACP dispatch or memory | No MCP, Skills, command hooks or rule hooks |
-| `chat` | Only `read`, `grep`, `find`, `ls`, `web_search`, `webfetch` and the registered question tool (`request_user_input` or `ask_user_question`); direct shell input is refused | Same isolation as `senpi` |
+| `senpi` (live) | Stock coding tools with shell and editing, without OmO task, ACP or memory tools | Approximates the dedicated launch; loaded extensions stay loaded |
+| `senpi` (dedicated) | Same stock surface | No MCP, Skills, command hooks or rule hooks |
+| `chat` (live) | Read/search/question tools only; direct shell input is refused | Approximates the dedicated launch; loaded extensions stay loaded |
+| `chat` (dedicated) | Same read/search/question ceiling | Same isolation as dedicated `senpi` |
+
+Live `senpi`/`chat` narrow the model-facing tool set and fence model calls;
+they do not unload already-registered extensions or background effects.
+Use a dedicated launch when that isolation matters.
 
 The CLI still accepts the retired launch arguments `pure` and `purechat` for
 `senpi` and `chat`. Legacy `liner` retains its old no-eval, no-task ceiling
@@ -121,11 +128,10 @@ integrations. Hook-free launches also skip project settings that could re-enable
 hooks and use a private copy of startup settings; changes to that copy are not
 saved to your original configuration. This is a session policy, not an OS sandbox.
 
-Entering or leaving a restricted mode does not hot-reload resources or change
-the current session journal. `/mode --json {"value":"chat"}` from OmO
-returns `{"mode":"omo","previous":"omo","changed":false,"restartRequired":true,"requestedMode":"chat"}`
-in the receipt's `result`, plus `sessionFile` when a saved file is available.
-To return to a normal mode, reopen without `--session-mode`, then use `/mode`.
+`/mode --json {"value":"chat"}` from a normal session switches live and
+augments the receipt in `result` with `changed:true`. From a dedicated
+restricted launch it returns `restartRequired:true` with the unchanged
+mode; reopen normally (without `--session-mode`), then use `/mode`.
 
 ## Prompt library
 

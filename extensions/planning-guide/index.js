@@ -5,7 +5,7 @@ import { READ_TOOLS, RESTRICTED_MODES, launchModeFromEnv } from "./launch-profil
 import { trackInputs, withHandoff } from "./handoff.js";
 
 /**
- * @typedef {"omo" | "standard" | "bot"} Mode
+ * @typedef {"omo" | "standard" | "bot" | "senpi" | "chat"} Mode
  * @typedef {import("./mode-prompt.js").PromptStart} PromptStart
  * @typedef {{
  *   agentDir: string,
@@ -58,7 +58,75 @@ const usageReminderType = "senpi-task.usage";
 
 /** @param {unknown} value @returns {value is Mode} */
 function isMode(value) {
-  return value === "omo" || value === "standard" || value === "bot";
+  return value === "omo" || value === "standard" || value === "bot" || value === "senpi" || value === "chat";
+}
+
+// Native Senpi's stock coding surface. `eval` is deliberately absent:
+// in this runtime it is the carrier that can reach registered tools
+// inside a cell, which would bypass a live mode ceiling.
+const SENPI_STOCK_TOOLS = Object.freeze([
+  "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "web_search", "webfetch", "request_user_input", "ask_user_question",
+]);
+
+/**
+ * One live tool ceiling owned here. Bot retains its own dispatch desk and
+ * workflow permit in dispatch.js; restricted modes only narrow/restore the
+ * active set and fence model calls. Configuration is snapshotted once, then
+ * every later activation is re-checked against it.
+ * @param {PlanningHost} pi @param {() => Mode} currentMode @param {() => (string | undefined)} pinnedMode
+ */
+function restrictedToolPolicy(pi, currentMode, pinnedMode) {
+  /** @type {string[] | undefined} */
+  let baseline;
+  const effective = () => pinnedMode() ?? currentMode();
+
+  function allowed() {
+    const modeNow = effective();
+    return modeNow === "senpi" ? SENPI_STOCK_TOOLS : modeNow === "chat" ? READ_TOOLS : undefined;
+  }
+
+  /** @param {readonly string[]} a @param {readonly string[]} b */
+  function sameList(a, b) {
+    return a.length === b.length && a.every((name, index) => name === b[index]);
+  }
+
+  function applyTarget() {
+    if (!allowed()) return;
+    const registered = new Set(pi.getAllTools().map((tool) => tool.name));
+    const target = allowed().filter((name) => registered.has(name));
+    const current = pi.getActiveTools();
+    if (!sameList(current, target)) pi.setActiveTools(target, { respectDefaultTools: true });
+  }
+
+  return {
+    sync() {
+      if (!allowed()) {
+        if (!baseline) return;
+        const restore = [...baseline];
+        baseline = undefined;
+        if (!sameList(pi.getActiveTools(), restore)) {
+          pi.setActiveTools(restore, { respectDefaultTools: true });
+        }
+        return;
+      }
+      baseline ??= [...pi.getActiveTools()];
+      // A dedicated restricted process already registered its launch
+      // tools; only live sessions get their active set rewritten.
+      if (!pinnedMode()) applyTarget();
+    },
+    /** @param {string} toolName */
+    blocks(toolName) {
+      const allow = allowed();
+      return allow ? !allow.includes(toolName) : false;
+    },
+    registerHooks() {
+      pi.on("tool_activated", ({ toolNames }, ctx) => {
+        if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+        const allow = allowed();
+        if (allow && toolNames.some((name) => !allow.includes(name))) applyTarget();
+      });
+    },
+  };
 }
 
 export const MODE_OPTIONS = [
@@ -85,10 +153,30 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   if (pi.sessionKind === "worker" || pi.sessionContext?.task_id) return;
   const pinnedMode = launchModeFromEnv(env);
   /** @type {Mode} */
-  let mode = "omo";
+  let mode = pinnedMode ?? "omo";
   /** @type {ContextMessage | undefined} */
   let liveUsage;
-  const bot = pinnedMode ? undefined : botPolicy(pi, () => mode === "bot");
+  const bot = pinnedMode ? undefined : botPolicy(pi, () => (pinnedMode ?? mode) === "bot");
+  const restricted = restrictedToolPolicy(pi, () => mode, () => pinnedMode);
+
+  /**
+   * The active mode owns the tool ceiling. Leaving a restricted mode must
+   * restore its baseline before Bot snapshots one; leaving Bot must clear
+   * its desk before a restricted ceiling snapshots the full set.
+   * @param {Mode} previous
+   */
+  function syncModeTools(previous) {
+    const targetMode = mode;
+    if (previous === "senpi" || previous === "chat" || previous === "bot") {
+      const leaving = previous;
+      mode = "standard";
+      if (leaving === "bot") bot?.sync();
+      restricted.sync();
+      mode = targetMode;
+    }
+    bot?.sync();
+    restricted.sync();
+  }
 
   /** @param {Record<string, unknown>} input @param {SessionContext} ctx */
   function modeOperation(input, ctx) {
@@ -116,7 +204,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     }
     pi.appendEntry(modeEntry, { sessionId: ctx.sessionManager.getSessionId(), mode: value });
     mode = value;
-    bot?.sync();
+    syncModeTools(previous);
     return { mode: value, previous, changed: true };
   }
 
@@ -158,7 +246,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     }
     const choice = await picker.pickList(ctx.ui, {
       title: "Session mode",
-      details: [pinnedMode ? "Locked at launch · changes require restart" : "This session only · restricted modes require restart"],
+      details: [pinnedMode ? "Locked at launch · changes require restart" : "This session only"],
       items: modePickerItems(current),
       selected: current,
       wrap: true,
@@ -183,18 +271,37 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   });
 
   if (pinnedMode) {
+    restricted.registerHooks();
+    pi.on("tool_call", ({ toolName }, ctx) => {
+      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+      if (restricted.blocks(toolName)) return { block: true, reason: `Tool disabled in ${pinnedMode} mode.` };
+    });
     if (pinnedMode === "chat") {
       // The TUI's !command and the equivalent RPC request bypass the model tool registry.
       pi.on("user_bash", () => ({ result: {
         output: `Shell commands are disabled in ${pinnedMode} mode.`,
         cancelled: false, truncated: false, exitCode: 1,
       } }));
-      pi.on("tool_call", ({ toolName }) => {
-        if (!READ_TOOLS.includes(toolName)) return { block: true, reason: `Tool disabled in ${pinnedMode} mode.` };
-      });
     }
     return;
   }
+
+  restricted.registerHooks();
+  pi.on("user_bash", (_event, ctx) => {
+    if (ctx.sessionManager.getHeader()?.spawnedBy || mode !== "chat") return;
+    return { result: {
+      output: "Shell commands are disabled in chat mode.",
+      cancelled: false, truncated: false, exitCode: 1,
+    } };
+  });
+  pi.on("tool_call", (event, ctx) => {
+    const decision = bot.gate(event, ctx);
+    if (decision) return decision;
+    if (ctx.sessionManager.getHeader()?.spawnedBy || (mode !== "chat" && mode !== "senpi")) return;
+    if (restricted.blocks(event.toolName)) return { block: true, reason: `Tool disabled in ${mode} mode.` };
+  });
+
+  pi.on("tool_activated", (event, ctx) => bot.activated(event, ctx));
 
   const inputs = trackInputs(pi);
   pi.on("session_start", async (_event, ctx) => {
@@ -205,8 +312,9 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     const entries = await ctx.sessionManager.getEntries();
     const saved = entries.findLast((entry) =>
       entry.type === "custom" && entry.customType === modeEntry && entry.data?.sessionId === sessionId);
+    const previousMode = pinnedMode ?? mode;
     mode = isMode(saved?.data?.mode) ? saved.data.mode : "omo";
-    bot.sync();
+    syncModeTools(previousMode);
   });
 
   pi.on("before_agent_start", (event, ctx) => {
@@ -215,7 +323,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     if (mode === "bot" && !event.preview) bot.background = event.trigger !== "prompt";
     return {
       systemPrompt: modePrompt(event, ctx.agentDir, mode, guidance),
-      systemPromptCache: mode === "standard" ? "volatile" : "stable",
+      systemPromptCache: mode === "standard" || mode === "senpi" || mode === "chat" ? "volatile" : "stable",
     };
   }, { previewSafe: true, runLast: true });
 

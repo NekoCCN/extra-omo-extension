@@ -66,11 +66,11 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 
 ### 会话模式与 Herdr
 
-![三种实时切换模式、四种独立启动模式与 Herdr 专用主题](docs/images/modes.svg)
+![五种实时切换模式与 Herdr 专用主题](docs/images/modes.svg)
 
 | 扩展 | 在 Native 中试一试 |
 | --- | --- |
-| [`planning-guide`](extensions/planning-guide/index.js) | 用 `/mode` 切换 **OmO**、**Standard**、**Bot**；用 [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes) 独立启动 `senpi`、`chat`。 |
+| [`planning-guide`](extensions/planning-guide/index.js) | 用 `/mode` 实时切换 **OmO**、**Standard**、**Bot**、**Senpi**、**Chat**；需要进程隔离时仍可用 [`omo-session --session-mode <mode>`](docs/interfaces.md#restricted-session-modes) 专用启动。 |
 | [`herdr-status`](extensions/herdr-status/index.js) | 在 Herdr 终端 pane 内应用已安装的 `sakura-nocturne`，不用斜杠命令或 RPC，也不会修改全局主题。 |
 | [`session-memory`](docs/interfaces.md#session-memory) | `/session-memory off` 只暂停当前对话的长期记忆，`status` 查状态，`on` 恢复。需配套暂存运行时。**不是无痕模式**：聊天记录仍会保存。 |
 
@@ -81,11 +81,11 @@ OmO Web **0.1.42** 有独立的浏览器界面，通过结构化 Native 接口�
 
 | Web 入口 | 可用能力 |
 | --- | --- |
-| **输入框 → 选项 → 提示词库** · **会话管理 → 运行设置** | 管理提示词、切换三种实时模式；四种受限模式只显示终端启动提示。 |
+| **输入框 → 选项 → 提示词库** · **会话管理 → 运行设置** | 管理提示词，并用可视卡片切换五种实时模式。 |
 | **运行详情 → 概览** | 查看或修改 Extra 的模型级压缩阈值。上下文组成采样、会话级自动压缩开关和手动压缩属于 Web／Native 一方功能。 |
 | **运行详情 → 子代理／后台** | 用 Web 自己的视图查看任务、对话记录及后台工作；不复用 TUI 的紧凑侧栏、折叠弹窗或后台预览控件。 |
 | **运行详情 → 子代理／能力／DAG** | 管理路由、ACP 绑定与后端；只有兼容的 staged runtime **和** manifest 都已加载，才能派发 ACP 或混合 Native／ACP DAG。能管理不代表能派发。 |
-| **仅限终端** | Herdr 主题、独立受限启动、CLI 脚本、供应商凭据，以及 ACP 后端安装／登录、生成 manifest 和构建 overlay。若有 Herdr 快照，Web 仅只读显示连接状态。 |
+| **仅限终端** | Herdr 主题、专用受限启动、CLI 脚本、供应商凭据，以及 ACP 后端安装／登录、生成 manifest 和构建 overlay。若有 Herdr 快照，Web 仅只读显示连接状态。 |
 
 Web 可复用通过校验的 Extra 检出；缺包时也可尝试安装其固定审核版本 `ffc0bcc`，但这不保证拿到 Extra 的最新修改或匹配的 ACP 运行时。可用条件、忙碌限制和运行时设置见 [Web 集成指南](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/extra-omo-extension.md)，也可查看 [ACP 路由](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-acp-routes.webp)和[后台任务](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-background-jobs.webp)的真实截图。
 
@@ -97,7 +97,7 @@ Web 指南的集成证据基于 Native 5.1.99；更早未改动的 Web 0.1.23 �
 
 `/prompts` 和 `planning-guide` 可以独立加载。`/mode` 仍控制内置规划指引，不会改变你保存的提示词。机器调用见 [RPC 示例](docs/interfaces.md#prompt-library)。
 
-`omo` 提供编排引导；`standard` 保留同一套工具，不加模式提示；`bot` 委派执行。`senpi` 保留原生编码工具，不加载 OmO 增强；`chat` 仅允许提问、本地只读检索和网络检索。在支持的压缩分支里，三种实时模式能补充最多三条符合条件的近期用户原话摘录及有限的任务状态。历史记录不构成授权。补充机制跳过暂停记忆的时段，不删除日志，也无法重建全部早期要求。
+`omo` 提供编排引导；`standard` 保留同一套工具，不加模式提示；`bot` 委派执行。`senpi` 在实时会话中收窄为原生编码工具（不含 OmO 任务、ACP 与记忆工具），专用启动仍保留完整进程隔离；`chat` 仅允许提问、本地只读检索和网络检索，并拒绝 shell 输入。在支持的压缩分支里，实时模式能补充最多三条符合条件的近期用户原话摘录及有限的任务状态。历史记录不构成授权。补充机制跳过暂停记忆的时段，不删除日志，也无法重建全部早期要求。
 
 <a id="acp"></a>
 ## 把 ACP agent 当子代理派工

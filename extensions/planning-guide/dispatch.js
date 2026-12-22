@@ -75,12 +75,27 @@ export function botPolicy(pi, isBot) {
         pi.setActiveTools(active, { respectDefaultTools: true });
       }
     },
+    /** @param {{toolNames: string[]}} event @param {{sessionManager: {getHeader(): {spawnedBy?: object} | undefined}}} ctx */
+    activated({ toolNames }, ctx) {
+      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+      if (isBot() && toolNames.some(name => !active.includes(name))) pi.setActiveTools(active, { respectDefaultTools: true });
+      if (!isBot() && toolNames.includes("run_workflow")) policy.sync();
+    },
+    /** @param {{toolName: string, input: Record<string, unknown>, parentToolCallId?: string}} event @param {{sessionManager: {getHeader(): {spawnedBy?: object} | undefined}}} ctx */
+    gate({ toolName, input, parentToolCallId }, ctx) {
+      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+      if (!isBot()) return toolName === "run_workflow" ? { block: true, reason: "Bot only." } : undefined;
+      if (policy.background) return { block: true, reason: "Bot only reports results on background turns." };
+      const permit = forwarding.getStore();
+      if (toolName === "workflow" && !parentToolCallId && input.action === "start" && permit?.start && permit.generation === generation) {
+        permit.start = false;
+        return;
+      }
+      if ((!active.includes(toolName) && !inspection.has(toolName)) || blockedLaunch(toolName, input)) {
+        return { block: true, reason: "Bot delegates execution to native tasks. This action is unavailable." };
+      }
+    },
   };
-  pi.on("tool_activated", ({ toolNames }, ctx) => {
-    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (isBot() && toolNames.some(name => !active.includes(name))) pi.setActiveTools(active, { respectDefaultTools: true });
-    if (!isBot() && toolNames.includes("run_workflow")) policy.sync();
-  });
   pi.registerTool({
     name: "run_workflow", label: "Run workflow", runs: "brain",
     description: "Bot only: forward a native workflow start, snapshot, or cancel.",
@@ -97,19 +112,6 @@ export function botPolicy(pi, isBot) {
         permit.start = false;
       }
     },
-  });
-  pi.on("tool_call", ({ toolName, input, parentToolCallId }, ctx) => {
-    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-    if (!isBot()) return toolName === "run_workflow" ? { block: true, reason: "Bot only." } : undefined;
-    if (policy.background) return { block: true, reason: "Bot only reports results on background turns." };
-    const permit = forwarding.getStore();
-    if (toolName === "workflow" && !parentToolCallId && input.action === "start" && permit?.start && permit.generation === generation) {
-      permit.start = false;
-      return;
-    }
-    if ((!active.includes(toolName) && !inspection.has(toolName)) || blockedLaunch(toolName, input)) {
-      return { block: true, reason: "Bot delegates execution to native tasks. This action is unavailable." };
-    }
   });
   return policy;
 }

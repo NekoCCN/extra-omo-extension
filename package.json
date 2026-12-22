@@ -1,6 +1,6 @@
 {
   "name": "omo-native-extensions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Community extensions for OmO Native: agent details, model routing, planning, and terminal UI.",
