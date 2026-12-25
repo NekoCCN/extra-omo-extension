@@ -1,11 +1,11 @@
-import { modePrompt } from "./mode-prompt.js";
+import { modePrompt, promptSections } from "./mode-prompt.js";
 import { expect, test } from "bun:test";
 import planningGuide from "./index.js";
 
-function session({ pinned, entries = [], executeTool } = {}) {
+function session({ pinned, entries = [], executeTool, extra = [] } = {}) {
   const hooks = new Map(), commands = new Map(), tools = new Map();
   let receipt;
-  const original = ["read", "web_search", "task", "bash", "eval", "tool_search", "mcp_edit"];
+  const original = ["read", "web_search", "task", "bash", "eval", "tool_search", "mcp_edit", ...extra];
   let active = [...original];
   const ctx = {
     sessionManager: { getSessionId: () => "root", getHeader: () => ({}), getEntries: async () => entries },
@@ -18,7 +18,7 @@ function session({ pinned, entries = [], executeTool } = {}) {
     registerCommand: (name, command) => commands.set(name, command),
     registerTool(tool) { tools.set(tool.name, tool); if (!tool.exposure || tool.exposure === "direct") active.push(tool.name); },
     getActiveTools: () => [...active],
-    getAllTools: () => [...original, "memory", ...tools.keys()].map(name => ({ name })),
+    getAllTools: () => [...original, "memory", ...tools.keys()].map(name => ({ name, evalOnly: name === "bash" && extra.length > 0 })),
     setActiveTools(names) { active = [...names]; },
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
   }, { env: { OMO_RESTRICTED_SESSION_MODE: pinned } });
@@ -34,6 +34,103 @@ function session({ pinned, entries = [], executeTool } = {}) {
     promote(name) { active.push(name); emit("tool_activated", { toolNames: [name] }); },
   };
 }
+
+test("prompt parts are per-turn values, not accumulated mode messages", () => {
+  const event = { systemPrompt: "Project rules\n\n## OMO planning checkpoint\nDo not edit this user section." };
+  const first = promptSections(event, undefined, "omo", "orchestrate");
+  expect(first.mode).toBe("orchestrate");
+  expect(first.base).toBe(event.systemPrompt);
+  expect(promptSections(event, undefined, "standard", "orchestrate").mode).toBe("");
+  expect(promptSections(event, undefined, "bot", "orchestrate").mode).toContain("OMO Bot session");
+  expect(first.base).toBe(event.systemPrompt);
+});
+
+test("MCP examples return on discovery; server rules and identical user quotes remain intact", async () => {
+  const a = session();
+  await a.mode("standard");
+  const examples = 'Examples: {"type":"query","example":"' + 'large sample '.repeat(24) + '"}';
+  const block = `<mcp_instructions server="officecli">\nNever publish. Validate documents.\n${examples}\n</mcp_instructions>`;
+  const system = `Base\n\n${block}`;
+  const run = (tools, prompt = "hello") => {
+    a.emit("before_agent_start", {trigger:"prompt", systemPrompt:system, prompt});
+    const payload = {messages:[{role:"system", content:system}, {role:"user", content:block}],tools};
+    return (a.emit("before_provider_request", {payload}) ?? payload).messages;
+  };
+  const short = run([]);
+  expect(short[0].content).toContain("Never publish. Validate documents.");
+  expect(short[0].content).not.toContain(examples);
+  expect(short[1].content).toBe(block);
+  expect(run([{type:"function",function:{name:"mcp_officecli_officecli"}}])[0].content).toBe(system);
+  expect(run([], "use OfficeCLI")[0].content).toBe(system);
+});
+
+test("provider projection shortens only known Native prose, never arguments, prompts or foreign tools", () => {
+  const a = session();
+  const description = "Each spawn MUST provide EITHER category OR subagent_type after inheritance. DO NOT provide both.\nA subagent_type that names no loaded agent fails with unknown_target; a category name belongs in category, never in subagent_type.";
+  const fn = { name: "task", description, parameters: { type: "object", required: ["prompt"], properties: { prompt: { type: "string", description: "keep" } } } };
+  const payload = { messages: [{role:"user", content:description}], tools: [{type:"function", function:fn}, {type:"function", function:{ ...fn, name:"other" }}, { type:"function", ...fn, description:"custom" }] };
+  const projected = a.emit("before_provider_request", { payload });
+  expect(projected.tools[0].function.description.length).toBeLessThan(description.length);
+  expect(projected.tools[0].function.parameters).toBe(fn.parameters);
+  expect(projected.tools.slice(1)).toEqual(payload.tools.slice(1));
+  expect(projected.messages).toBe(payload.messages);
+  expect(fn.description).toBe(description);
+  expect(a.emit("before_provider_request", {payload:projected})).toBeUndefined();
+});
+
+test("live Senpi exposes only a native shell bridge on eval-only hosts; Chat cannot reuse it", async () => {
+  const calls = [];
+  const a = session({ extra: ["request_user_input", "ask_user_question"], executeTool: async (name, args) => {
+    calls.push([name, args]);
+    return { content: [{ type: "text", text: "ok" }] };
+  } });
+  await a.mode("senpi");
+  expect(a.active()).toContain("senpi_shell");
+  expect(a.active()).not.toContain("ask_user_question");
+  const shell = a.tools.get("senpi_shell");
+  const run = () => shell.execute("one", { command: "pwd" }, undefined, undefined, { ...a.ctx, issuedByModel: true });
+  await run();
+  expect(calls).toEqual([["bash", { command: "pwd" }]]);
+  await a.mode("chat");
+  a.promote("senpi_shell");
+  expect(a.active()).not.toContain("senpi_shell");
+  expect(a.active()).not.toContain("ask_user_question");
+  expect(a.gate("senpi_shell")?.block).toBe(true);
+  expect((await run()).isError).toBe(true);
+  expect(calls).toHaveLength(1);
+  expect(a.emit("user_bash", {}).result.exitCode).toBe(1);
+  await a.mode("standard");
+  expect(a.active()).toEqual(a.original);
+  expect(a.gate("senpi_shell")?.block).toBe(true);
+});
+
+test("restricted modes omit native skill catalogues only within the generated frame", () => {
+  const catalog = "<skill_roots>\n  <r0>/opt/node_modules/omo-ai/plugin/skills</r0>\n</skill_roots>\nA location's `rN/` prefix expands to the matching root above.\n\n<available_skills>\n  <skill>\n    <name>mass-ulw</name>\n    <description>orchestration</description>\n    <location>r0/mass-ulw/SKILL.md</location>\n  </skill>\n</available_skills>";
+  const header = "This is OmO, a coding agent session in the user's workspace. You carry the user's goal to a finished, verified result: they hand you a problem and come back to find it solved.\n\n## Intent Gate\n\n## Limits\n\nKeep approvals.\n\n";
+  const systemPrompt = header + catalog + "\n\n<workstation>\nLinux\n</workstation>\nProject rules";
+  const detail = "Inspect visual layouts. " + "Additional examples for a layout review. ".repeat(6);
+  const expanded = systemPrompt.replace("orchestration", detail);
+  const index = modePrompt({ systemPrompt: expanded, prompt: "hello" }, undefined, "standard", "full");
+  expect(index).toContain("mass-ulw");
+  expect(index).toContain("r0/mass-ulw/SKILL.md");
+  expect(index).not.toContain(detail);
+  expect(modePrompt({systemPrompt:expanded, prompt:"use mass-ulw"}, undefined, "standard", "full")).toContain(detail);
+  const mandatory = expanded.replace(detail, detail + " Never publish.");
+  expect(modePrompt({systemPrompt:mandatory}, undefined, "standard", "full")).toContain("Never publish.");
+  for (const mode of ["senpi", "chat"]) {
+    const result = modePrompt({ systemPrompt }, undefined, mode, "full");
+    expect(result).not.toContain("mass-ulw");
+    expect(result).toContain("Keep approvals.");
+    expect(result).toContain("Project rules");
+    const compact = systemPrompt.replace("<skill_roots>", "<skill_roots>\n  <r1>/home/me/skills</r1>")
+      .replace(/<available_skills>[\s\S]*?<\/available_skills>/, "<available_skills>\n- local [r1]: my rule\n- mass-ulw [r0]: orchestration\n</available_skills>");
+    const short = modePrompt({ systemPrompt: compact }, undefined, mode, "full");
+    expect(short).toContain("local [r1]: my rule");
+    expect(short).not.toContain("mass-ulw");
+    expect(modePrompt({ systemPrompt, systemPromptOptions: {customPrompt: systemPrompt} }, undefined, mode, "full")).toBe(systemPrompt);
+    expect(modePrompt({systemPrompt: systemPrompt.replace("/opt/node_modules/omo-ai/plugin/skills", "/home/me/skills")}, undefined, mode, "full")).toContain("mass-ulw");
+  }
+});
 
 test("standard removes mode guidance on switch, preview and reopening an old Plan journal", async () => {
   const a = session();

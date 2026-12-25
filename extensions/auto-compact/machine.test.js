@@ -26,7 +26,8 @@ test.each([
   [{ action: "preview", confirm: true }],
   [{ action: "preview", percent: "70" }],
   [{ action: "preview", percent: 85 }],
-  [{ action: "preview", percent: 39 }],
+  [{ action: "preview", percent: 19 }],
+  [{ action: "preview", percent: 81 }],
   [{ action: "set" }],
   [{ action: "set", percent: 70 }],
   [{ action: "set", percent: 70, confirm: false }],
@@ -43,6 +44,12 @@ test.each([
   } catch (error) {
     expect(error.code).toMatch(/^(invalid_arguments|confirmation_required)$/);
   }
+});
+
+test.each([20, 30, 39, 80])("preview and set agree at %i percent", (percent) => {
+  const limit = Math.floor(window * percent / 100);
+  expect(machineAction({ action: "preview", percent }, {}, model, window).result.proposed.limit).toBe(limit);
+  expect(machineAction({ action: "set", percent, confirm: true }, {}, model, window).result.current.limit).toBe(limit);
 });
 
 test("preview shows old and proposed values without writing", () => {

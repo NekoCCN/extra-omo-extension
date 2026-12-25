@@ -76,17 +76,17 @@ The diagrams illustrate the workflows; they are not screenshots.
 <a id="web"></a>
 ## OmO Web compatibility
 
-OmO Web **0.1.42** has its own browser UI. It talks to loaded Extra commands through structured Native interfaces; it does not render the terminal sidebar, popups, or theme in the browser.
+OmO Web has its own browser UI. It talks to loaded Extra commands through structured Native interfaces; it does not render the terminal sidebar, popups, or theme in the browser.
 
 | Where in Web | What works there |
 | --- | --- |
-| **Composer → Options → Prompt library** · **Session management → Runtime settings** | Manage saved prompts and switch all five live modes from visual cards. |
+| **Composer → Options → Prompt library** · **Session management → Runtime settings** | Manage saved prompts and switch all five live modes. Newer Web builds also show the current mode beside the message input. |
 | **Run details → Overview** | Inspect or edit Extra’s per-model threshold. Context sampling, the session auto-compaction toggle, and manual compaction are first-party Web/Native features. |
 | **Run details → Subagents / Background** | Inspect child tasks, transcripts and background work in Web’s own views. The TUI’s sidebar density, collapsible popup and job previews do not carry over as widgets. |
 | **Run details → Subagents / Capabilities / DAG** | Manage routes, ACP bindings and backends; dispatch ACP agents or build mixed Native/ACP DAGs when a compatible staged runtime **and** manifest are loaded. Management alone does not enable dispatch. |
 | **Terminal only** | Herdr theming, dedicated restricted launches, CLI scripts, provider credentials, and ACP backend installation/login, manifest creation, and staging. Web can display a Herdr connection snapshot read-only. |
 
-Web can reuse a verified Extra checkout or attempt to install its own reviewed revision (`ffc0bcc`) when Extra is missing; this does not guarantee the latest Extra changes or a matching ACP runtime. See [Web’s integration guide](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/extra-omo-extension.md) for availability, busy-session limits, and runtime selection, or see real Web screenshots of [ACP routes](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-acp-routes.webp) and [background jobs](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-background-jobs.webp).
+Web can reuse a verified Extra checkout or attempt to install its own reviewed revision when Extra is missing; this does not guarantee the latest Extra changes or a matching ACP runtime. See [Web’s integration guide](https://github.com/NekoCCN/OmO-Web/blob/main/docs/extra-omo-extension.md) for availability, busy-session limits, and runtime selection, or see real Web screenshots of [ACP routes](https://github.com/NekoCCN/OmO-Web/blob/main/docs/images/readme-acp-routes.webp) and [background jobs](https://github.com/NekoCCN/OmO-Web/blob/main/docs/images/readme-background-jobs.webp).
 
 Web’s published integration evidence uses Native 5.1.99; the earlier unmodified Web 0.1.23 journal read is also historical, not a blanket compatibility claim for newer combinations.
 

@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { isAbsolute, join, normalize } from "node:path";
 
 /**
@@ -112,6 +113,93 @@ function leanPresentation(base) {
   return base.slice(0, end).replace(opener, "").replace(progressCadence, "") + base.slice(end);
 }
 
+// Native 5.1.164 emits different stock sections depending on available tools.
+// Unknown variants survive verbatim. Never match by a heading alone.
+const stockSections = new Map([
+  ["1062d40495d79ec3db010e6b", "intentTemplate"],
+  ["bdbb6b277aa0295502c9b0f2", "intent"],
+  ["9b17cb7cb6cbf16af5573075", "planning"],
+  ["e6268a119ddfa718a99b4b54", "investigation"],
+  ["b98cee03bfb2e9fbf63502c2", "persistence"],
+  ["882cfc42ed9fc9fecb6e621e", "persistence"],
+  ["c8863d99cc2123924a8de5a6", "reporting"],
+  ["cbede40c1cd19a83991f9951", "terminal"],
+  ["399226eefcfddeace511b942", "evalSearch"],
+  ["0159967e2a37bc7dd95d712f", "evalThreads"],
+]);
+const profiles = {
+  standard: { identity: "You are a coding assistant in the user's workspace.", compact: false },
+  bot: { identity: "You coordinate delegated work in the user's workspace.", compact: true },
+  senpi: { identity: "You are a coding assistant. Work directly with the available file and shell tools.", compact: true },
+  chat: { identity: "You are a read-only assistant. Answer questions using conversation, reads and search. Do not execute commands or change files.", compact: true },
+};
+
+function stockSection(text) {
+  return stockSections.get(createHash("sha256").update(text.trimEnd()).digest("hex").slice(0, 24));
+}
+
+// Keep personal and project skills, including ones with a bundled name.
+function compactCatalog(text, compact, request) {
+  const frame = /(?:^|\n)<skill_roots>\n([\s\S]*?)\n<\/skill_roots>\n[^\n]*\n\n<available_skills>\n([\s\S]*?)\n<\/available_skills>(?=\n\n<workstation>)/g;
+  const matches = [...text.matchAll(frame)];
+  if (matches.length !== 1 || text.indexOf("<skill_roots>") !== text.lastIndexOf("<skill_roots>")) return text;
+  const [whole, roots, skills] = matches[0];
+  const bundled = new Set();
+  for (const line of roots.split("\n")) {
+    const root = /^  <(r\d+)>([^<>]+)<\/\1>$/.exec(line);
+    if (!root) return text;
+    if (/(?:\/node_modules\/(?:omo-ai\/plugin\/skills|@code-yeongyu\/senpi-codemode\/src\/skill)|\/dist\/core\/extensions\/builtin\/imagegen|\/senpi-computer-skill-[a-f\d]+)$/.test(root[2].replaceAll("\\", "/"))) bundled.add(root[1]);
+  }
+  const query = request.toLowerCase();
+  function hint(name, description) {
+    if (description.length < 84 || query.includes(name.toLowerCase()) ||
+        /\b(?:must|never|required|forbidden|only|permission|approval|do not|always)\b|禁止|必须|授权|不得|务必|仅限/iu.test(description)) return description;
+    const lead = description.slice(0, 64).split(/(?<=[。！？.!?])\s+/u)[0].trimEnd();
+    return lead.replace(/\s+\S*$/u, word => lead.length === 64 ? "" : word).replace(/&\w*$/, "") + "…";
+  }
+  const kept = skills.startsWith("- ") ? skills.split("\n").flatMap(line => {
+    const match = /^- ([\w.-]+) \[(r\d+)(?:\/[^\]]+)?\]: (.+)$/u.exec(line);
+    if (!match) return [line];
+    const [, name, root, description] = match;
+    if (compact && bundled.has(root)) return [];
+    return [line.slice(0, -description.length) + hint(name, description)];
+  }).join("\n") : skills.replace(/^  <skill>\n(?:(?!^  <\/skill>)[\s\S])*?^  <\/skill>\n?/gm, block => {
+    const location = /^    <location>(r\d+)\//m.exec(block);
+    if (compact && location && bundled.has(location[1])) return "";
+    const name = /^    <name>([\w.-]+)<\/name>$/m.exec(block)?.[1];
+    return !name ? block : block.replace(/<description>([^<>\n]+)<\/description>/, (_, detail) =>
+      `<description>${hint(name, detail)}</description>`);
+  });
+  return text.replace(whole, () => kept.trim() ? whole.replace(skills, () => kept.trimEnd()) : "\n");
+}
+
+function composeNative(base, profile) {
+  if (!base.startsWith(nativeStart)) return base;
+  const end = base.indexOf("\n## Limits\n");
+  if (end < 0) return base;
+  const sections = leanPresentation(base).split(/(?=^## |^<!-- senpi-memory:)/m);
+  let preamble = true;
+  let toolsSeen = false;
+  const result = sections.map((text, index) => {
+    if (index === 0) return profile.identity + "\n\n";
+    if (text.startsWith("## Limits\n")) preamble = false;
+    if (profile.compact && !toolsSeen && text.startsWith("## Tool Guidelines\n")) {
+      toolsSeen = true;
+      return text.replace(/^(?:- [^\n]+\n)+/m, list => list.split("\n").filter(line => {
+        const kind = stockSection(line);
+        return kind !== "evalSearch" && kind !== "evalThreads";
+      }).join("\n"));
+    }
+    const key = stockSection(text);
+    if (profile.compact && key === "terminal") return "";
+    if (!preamble || !key) return text;
+    if (key === "intent") return "Respect the user's scope. For review, investigation or explanation only, do not edit.\n\n";
+    if (key === "persistence") return "Respect permission denials. Never retry a refused action through another tool, path or host.\n\n";
+    return "";
+  }).join("");
+  return result;
+}
+
 function withoutConfigHint(base) {
   for (const [surface, hint] of configTails) {
     const tail = `\n\n## Applying omo config changes\n\n${surface}${hint}`;
@@ -120,8 +208,10 @@ function withoutConfigHint(base) {
   return base;
 }
 
-export function modePrompt(event, agentDir, mode, guidance) {
-  const section = mode === "omo" ? guidance : mode === "bot" ? botGuidance : undefined;
+// Native's extension API accepts a complete replacement, not partial patches.
+// Derive each part from this turn only; never save projected text to the journal.
+export function promptSections(event, agentDir, mode, guidance) {
+  const policy = mode === "omo" ? guidance : mode === "bot" ? botGuidance : "";
   let base = event.systemPrompt;
   for (const owned of [guidance, botGuidance]) {
     if (base.endsWith(`\n\n${owned}`)) {
@@ -132,9 +222,19 @@ export function modePrompt(event, agentDir, mode, guidance) {
   const request = event.prompt ?? "";
   const routing = mode === "standard" && /subagent|dispatch|delegat|子代理|派工|派分|角色路由/iu.test(request);
   if (mode !== "omo") base = filterGlobalGuidance({ ...event, systemPrompt: base }, agentDir, mode === "bot" || routing);
-  if ((mode === "standard" || mode === "senpi" || mode === "chat") && event.systemPromptOptions?.customPrompt === undefined) {
-    base = leanPresentation(base);
-    if (/omo\.jsonc?|omo[- ]config|omo\s*配置|热加载|hot[- ]reload/iu.test(request)) return base;
-  }
-  return section ? `${base}\n\n${section}` : withoutConfigHint(base);
+  const stock = event.systemPromptOptions?.customPrompt === undefined;
+  const native = stock && base.startsWith(nativeStart);
+  if (mode === "omo" && native &&
+      stockSection(base.split(/(?=^## )/m)[1] ?? "") === "intentTemplate") base = leanPresentation(base);
+  const profile = profiles[mode];
+  if (profile && native) base = composeNative(base, profile);
+  const configRequest = /omo\.jsonc?|omo[- ]config|omo\s*配置|热加载|hot[- ]reload/iu.test(request);
+  if (mode !== "omo" && stock && !configRequest) base = withoutConfigHint(base);
+  if (native && profile) base = compactCatalog(base, profile.compact, request);
+  return { base, mode: policy };
+}
+
+export function modePrompt(event, agentDir, mode, guidance) {
+  const parts = promptSections(event, agentDir, mode, guidance);
+  return [parts.base, parts.mode].filter(Boolean).join("\n\n");
 }

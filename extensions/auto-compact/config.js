@@ -22,8 +22,8 @@ export function setLimit(settings, model, window, percent) {
     delete entry.reserveTokens;
   } else {
     const max = preview(original, model, window).baseline;
-    if (!Number.isInteger(percent) || percent < 40 || percent > max) {
-      throw new RangeError(`输入 40 至 ${max} 的整数百分比。`);
+    if (!Number.isInteger(percent) || percent < 20 || percent > max) {
+      throw new RangeError(`输入 20 至 ${max} 的整数百分比。`);
     }
     entry.reserveTokens = window - Math.floor(window * percent / 100);
   }

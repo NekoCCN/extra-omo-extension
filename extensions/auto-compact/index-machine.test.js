@@ -251,7 +251,8 @@ test("TUI uses shared framed pickList with palette, compaction advice, and per-o
   expect(plain).toContain("40%  ·  边界 40.0% · 368,800 tokens  ·  预留 553,200");
   expect(plain).toContain("70%  ·  边界 70.0% · 645,400 tokens  ·  预留 276,600");
   expect(plain).toContain("80%  ·  边界 80.0% · 737,600 tokens  ·  预留 184,400");
-  expect(plain).toContain("自定义  ·  输入 40–80% 整数百分比");
+  expect(plain).toContain("20%  ·  边界 20.0% · 184,400 tokens  ·  预留 737,600");
+  expect(plain).toContain("自定义  ·  输入 20–80% 整数百分比");
   expect(plain).toContain("移除本模型覆盖  ·  当前无覆盖 (96.0% · 885,120 tokens)");
 
   // Default focus lands on 自定义 (never destructive reset) when no preset matches.

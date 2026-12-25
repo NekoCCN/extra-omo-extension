@@ -3,6 +3,7 @@ import { modePrompt } from "./mode-prompt.js";
 import { botPolicy } from "./dispatch.js";
 import { READ_TOOLS, RESTRICTED_MODES, launchModeFromEnv } from "./launch-profile.js";
 import { trackInputs, withHandoff } from "./handoff.js";
+import { projectTools } from "./tool-projection.js";
 
 /**
  * @typedef {"omo" | "standard" | "bot" | "senpi" | "chat"} Mode
@@ -25,6 +26,8 @@ import { trackInputs, withHandoff } from "./handoff.js";
  * @typedef {{
  *   before_agent_start: PromptStart, session_start: object,
  *   user_bash: object,
+ *   before_provider_request: { payload: unknown },
+ *   agent_end: object, tool_activated: {toolNames: string[]},
  *   context: {messages: readonly ContextMessage[], source?: string},
  *   message_end: {message: ContextMessage},
  *   tool_call: ToolCall,
@@ -36,13 +39,15 @@ import { trackInputs, withHandoff } from "./handoff.js";
  *   registerCommand(name: string, command: {description: string, handler(args: string, ctx: SessionContext): void}): void,
  *   registerTool(tool: {
  *     name: string, label: string, description: string, parameters: object, runs: "brain",
+ *     exposure?: "search", allowLazyActivation?: boolean,
  *     execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, update: unknown,
  *       ctx: SessionContext): Promise<unknown>,
  *   }): void,
  *   appendEntry(customType: string, data: {sessionId: string, mode: Mode}): void,
  *   executeTool(name: string, args: Record<string, unknown>, options: {signal: AbortSignal | undefined}):
  *     Promise<unknown>,
- *   getActiveTools(): string[], getAllTools(): {name: string}[], setActiveTools(names: string[]): void,
+ *   getActiveTools(): string[], getAllTools(): {name: string, evalOnly?: boolean}[],
+ *   setActiveTools(names: string[], options?: {respectDefaultTools: boolean}): void,
  * }} PlanningHost
  */
 
@@ -90,13 +95,38 @@ function restrictedToolPolicy(pi, currentMode, pinnedMode) {
     return a.length === b.length && a.every((name, index) => name === b[index]);
   }
 
+  function targetTools() {
+    const registered = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
+    const names = allowed() ?? [];
+    const questions = ["request_user_input", "ask_user_question"];
+    const question = questions.find(name => baseline?.includes(name)) ?? questions.find(name => registered.has(name));
+    const bridge = registered.get("bash")?.evalOnly && baseline?.includes("eval") && registered.has("senpi_shell");
+    return names.map(name => name === "bash" && bridge ? "senpi_shell" : name)
+      .filter(name => registered.has(name) && !registered.get(name)?.evalOnly && (!questions.includes(name) || name === question));
+  }
+
   function applyTarget() {
     if (!allowed()) return;
-    const registered = new Set(pi.getAllTools().map((tool) => tool.name));
-    const target = allowed().filter((name) => registered.has(name));
+    const target = targetTools();
     const current = pi.getActiveTools();
     if (!sameList(current, target)) pi.setActiveTools(target, { respectDefaultTools: true });
   }
+
+  // Native keeps bash eval-only even after eval is hidden. Forward just a
+  // foreground command through the native executor, never an eval program.
+  if (!pinnedMode()) pi.registerTool({
+    name: "senpi_shell", label: "Shell", runs: "brain", exposure: "search", allowLazyActivation: false,
+    description: "Senpi only: run one foreground shell command in the session workspace.",
+    parameters: { type: "object", additionalProperties: false, required: ["command"],
+      properties: { command: { type: "string", minLength: 1 } } },
+    async execute(_id, { command }, signal, _update, ctx) {
+      if (effective() !== "senpi" || !ctx.issuedByModel || ctx.sessionManager.getHeader()?.spawnedBy ||
+          !pi.getActiveTools().includes("senpi_shell") || typeof command !== "string" || !command.trim()) {
+        return { isError: true, content: [{ type: "text", text: "Shell unavailable." }] };
+      }
+      return pi.executeTool("bash", { command }, { signal });
+    },
+  });
 
   return {
     sync() {
@@ -116,15 +146,13 @@ function restrictedToolPolicy(pi, currentMode, pinnedMode) {
     },
     /** @param {string} toolName */
     blocks(toolName) {
+      if (toolName === "senpi_shell") return effective() !== "senpi" || !pi.getActiveTools().includes(toolName);
       const allow = allowed();
       return allow ? !allow.includes(toolName) : false;
     },
-    registerHooks() {
-      pi.on("tool_activated", ({ toolNames }, ctx) => {
-        if (ctx.sessionManager.getHeader()?.spawnedBy) return;
-        const allow = allowed();
-        if (allow && toolNames.some((name) => !allow.includes(name))) applyTarget();
-      });
+    activated({ toolNames }, ctx) {
+      if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+      if (allowed() && toolNames.some(name => !(pinnedMode() ? allowed() : targetTools()).includes(name))) applyTarget();
     },
   };
 }
@@ -271,7 +299,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   });
 
   if (pinnedMode) {
-    restricted.registerHooks();
+    pi.on("tool_activated", restricted.activated);
     pi.on("tool_call", ({ toolName }, ctx) => {
       if (ctx.sessionManager.getHeader()?.spawnedBy) return;
       if (restricted.blocks(toolName)) return { block: true, reason: `Tool disabled in ${pinnedMode} mode.` };
@@ -286,7 +314,11 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
     return;
   }
 
-  restricted.registerHooks();
+  let turnPrompt = "";
+  pi.on("before_provider_request", (event, ctx) => {
+    if (!ctx.sessionManager.getHeader()?.spawnedBy) return projectTools(event, turnPrompt);
+  });
+  pi.on("agent_end", () => { turnPrompt = ""; });
   pi.on("user_bash", (_event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy || mode !== "chat") return;
     return { result: {
@@ -297,14 +329,18 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
   pi.on("tool_call", (event, ctx) => {
     const decision = bot.gate(event, ctx);
     if (decision) return decision;
-    if (ctx.sessionManager.getHeader()?.spawnedBy || (mode !== "chat" && mode !== "senpi")) return;
+    if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     if (restricted.blocks(event.toolName)) return { block: true, reason: `Tool disabled in ${mode} mode.` };
   });
 
-  pi.on("tool_activated", (event, ctx) => bot.activated(event, ctx));
+  pi.on("tool_activated", (event, ctx) => {
+    restricted.activated(event, ctx);
+    bot.activated(event, ctx);
+  });
 
   const inputs = trackInputs(pi);
   pi.on("session_start", async (_event, ctx) => {
+    turnPrompt = "";
     inputs.reset();
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
     liveUsage = undefined;
@@ -319,6 +355,7 @@ export default function planningGuide(pi, { loadPicker = () => import("../subage
 
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.sessionManager.getHeader()?.spawnedBy) return;
+    if (!event.preview) turnPrompt = event.prompt ?? "";
     if (mode === "omo" && event.trigger !== "prompt") return;
     if (mode === "bot" && !event.preview) bot.background = event.trigger !== "prompt";
     return {

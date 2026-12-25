@@ -13,7 +13,7 @@ function usageBar(used, window, size = 24) {
 
 function choose(ui, picker, config, model, window, used) {
   const current = preview(config, model, window);
-  const presetOptions = [...new Set([40, 50, 60, 70, current.baseline].filter((p) => p <= current.baseline))]
+  const presetOptions = [...new Set([20, 30, 40, 50, 60, 70, current.baseline].filter((p) => p <= current.baseline))]
     .map((percent) => {
       const candidate = preview(setLimit({ compaction: config }, model, window, percent).compaction ?? {}, model, window);
       const isCurrent = candidate.limit === current.limit;
@@ -26,7 +26,7 @@ function choose(ui, picker, config, model, window, used) {
   const matchedPreset = presetOptions.find((option) => option.isCurrent);
   const customOption = {
     custom: true,
-    label: `自定义${!matchedPreset && current.override != null ? " (当前)" : ""}  ·  输入 40–${current.baseline}% 整数百分比`,
+    label: `自定义${!matchedPreset && current.override != null ? " (当前)" : ""}  ·  输入 20–${current.baseline}% 整数百分比`,
   };
   const resetCandidate = preview(setLimit({ compaction: config }, model, window, undefined).compaction ?? {}, model, window);
   const resetOption = {
@@ -87,7 +87,7 @@ export function registerAutoCompact(pi, loadPicker = () => import("../subagent-m
         let percent = option.percent;
         if (option.custom) {
           const max = preview(config, model, window).baseline;
-          const value = await ctx.ui.input(`提前压缩线 · 输入 40–${max} 的整数`);
+          const value = await ctx.ui.input(`提前压缩线 · 输入 20–${max} 的整数`);
           if (value === undefined) return;
           percent = /^\d+$/u.test(value.trim()) ? Number(value) : NaN;
         }

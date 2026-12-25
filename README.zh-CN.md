@@ -77,17 +77,17 @@ omo install git:github.com/NekoCCN/extra-omo-extension
 <a id="web"></a>
 ## OmO Web 兼容性
 
-OmO Web **0.1.42** 有独立的浏览器界面，通过结构化 Native 接口调用已加载的 Extra 命令，不会把终端侧栏、弹窗或主题搬进浏览器。
+OmO Web 有独立的浏览器界面，通过结构化 Native 接口调用已加载的 Extra 命令，不会把终端侧栏、弹窗或主题搬进浏览器。
 
 | Web 入口 | 可用能力 |
 | --- | --- |
-| **输入框 → 选项 → 提示词库** · **会话管理 → 运行设置** | 管理提示词，并用可视卡片切换五种实时模式。 |
+| **输入框 → 选项 → 提示词库** · **会话管理 → 运行设置** | 管理提示词、切换五种实时模式。新版 Web 还会在输入区显示当前模式。 |
 | **运行详情 → 概览** | 查看或修改 Extra 的模型级压缩阈值。上下文组成采样、会话级自动压缩开关和手动压缩属于 Web／Native 一方功能。 |
 | **运行详情 → 子代理／后台** | 用 Web 自己的视图查看任务、对话记录及后台工作；不复用 TUI 的紧凑侧栏、折叠弹窗或后台预览控件。 |
 | **运行详情 → 子代理／能力／DAG** | 管理路由、ACP 绑定与后端；只有兼容的 staged runtime **和** manifest 都已加载，才能派发 ACP 或混合 Native／ACP DAG。能管理不代表能派发。 |
 | **仅限终端** | Herdr 主题、专用受限启动、CLI 脚本、供应商凭据，以及 ACP 后端安装／登录、生成 manifest 和构建 overlay。若有 Herdr 快照，Web 仅只读显示连接状态。 |
 
-Web 可复用通过校验的 Extra 检出；缺包时也可尝试安装其固定审核版本 `ffc0bcc`，但这不保证拿到 Extra 的最新修改或匹配的 ACP 运行时。可用条件、忙碌限制和运行时设置见 [Web 集成指南](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/extra-omo-extension.md)，也可查看 [ACP 路由](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-acp-routes.webp)和[后台任务](https://github.com/NekoCCN/OmO-Web/blob/a2f9cd96816f65857535a088a020d423bab9932c/docs/images/readme-background-jobs.webp)的真实截图。
+Web 可复用通过校验的 Extra 检出；缺包时也可尝试安装其固定审核版本，但这不保证拿到 Extra 的最新修改或匹配的 ACP 运行时。可用条件、忙碌限制和运行时设置见 [Web 集成指南](https://github.com/NekoCCN/OmO-Web/blob/main/docs/extra-omo-extension.md)，也可查看 [ACP 路由](https://github.com/NekoCCN/OmO-Web/blob/main/docs/images/readme-acp-routes.webp)和[后台任务](https://github.com/NekoCCN/OmO-Web/blob/main/docs/images/readme-background-jobs.webp)的真实截图。
 
 Web 指南的集成证据基于 Native 5.1.99；更早未改动的 Web 0.1.23 读取原生日志也是历史验证，不代表已验证更新版本的所有搭配。
 

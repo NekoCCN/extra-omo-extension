@@ -114,6 +114,27 @@ file with `--session <inactive-file>`. Add `--mode rpc` for stdio RPC.
 | `chat` (live) | Read/search/question tools only; direct shell input is refused | Approximates the dedicated launch; loaded extensions stay loaded |
 | `chat` (dedicated) | Same read/search/question ceiling | Same isolation as dedicated `senpi` |
 
+The live profiles compose instructions separately from tool selection. `omo`
+keeps the planning checkpoint. `standard` retains the full tool set without
+the stock planning script. `bot` keeps dispatch guidance. `bot`, `senpi` and
+`chat` omit recognized bundled skill listings and unused terminal instructions.
+Custom system prompts, unknown Native variants and user rules take precedence.
+In particular, a user's own instructions can still request a specific workflow.
+
+Profiles are rendered per turn, not appended to the transcript. Standard and
+the lean profiles keep a short skill index with source locations. Naming a
+listed skill restores its full available description; the skill file remains
+the source of truth. Mandatory hints are not abbreviated. For OpenAI-style
+function requests, only recognized stock descriptions are shortened. Argument
+schemas, tool IDs and the host registry are unchanged. In chat-completions
+system messages, large standalone MCP JSON examples can be deferred until
+the server is named or its tool is visible. Other server instructions stay.
+
+On hosts that put Bash behind `eval`, live `senpi` exposes `senpi_shell` for
+foreground commands using the native executor, not the general eval interface.
+Live `senpi` and `chat` select one question tool for the active model family.
+Switching modes does not clear previous messages or pause memory collection.
+
 Live `senpi`/`chat` narrow the model-facing tool set and fence model calls;
 they do not unload already-registered extensions or background effects.
 Use a dedicated launch when that isolation matters.
@@ -202,7 +223,7 @@ node bin/omo-ext.js prompts --data '{"action":"list"}' --json
   Native itself retains. Pinned profiles have no handoff overlay.
 - **Compaction:** `{}` or `{"action":"show"}` reports the current model's
   user settings and token boundary. `preview` and `set` take an integer
-  `percent`, from 40 to the model's adaptive baseline. `set` and `reset`
+  `percent`, from 20 to the model's adaptive baseline. `set` and `reset`
   require `confirm:true`. This never executes compaction. A saved override
   affects future turns after settings reload; project settings can win.
   Writes preserve the host's selected JSON/JSONC source and use the same
